@@ -3,6 +3,7 @@
 import { appointmentStatus, formatAppointmentTime, toneClasses } from '@/lib/appointmentDisplay';
 import { dubaiToday } from '@/lib/dubaiDate';
 import CollectionsOverview from '@/components/dashboard/CollectionsOverview';
+import SalesProjectionOverview from '@/components/dashboard/SalesProjectionOverview';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { X, Send, MessageSquare, Phone, MapPin, Loader2 } from 'lucide-react';
@@ -635,6 +636,7 @@ export default function AdminDashboard() {
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
 
         <div className="mb-8">
+          <SalesProjectionOverview />
           <CollectionsOverview />
         </div>
 

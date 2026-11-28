@@ -46,6 +46,13 @@
 Contract balances were recalculated as `pay_total - discount - paid_yet` although lead conversion stores the total already net of discount.
 The stored balance is now adjusted by what changed (payment, rejection, discount difference); see `src/lib/contractBalance.ts`.
 
+## Sales projection (2026-11-29)
+What a counselor expects to sell, separate from agreed balances (that chart is now "Balance collection forecast").
+- Table `crm_lead_projections`: one open projection per lead; won / lost / cancelled rows are kept.
+- Added from the Leads list or the lead page: amount, expected date (Today, This week = Sunday, This month, or any later date), optional note (also a Lead Remark).
+- Dashboard: Today / This week (Mon-Sun) / This month count open and won; "Date passed" is open past its date. Per-counselor table for managers and CEO.
+- An open projection follows the lead's current owner. Counselors see their own, branch roles their branch, CEO/DoS/Finance all.
+
 ## Known issues (not changed)
 - The older dashboard "Outstanding Balance (Recovery)" tile counts contracts of deleted opportunities.
 - Approving a discount writes the pre-tax discounted amount to the lead total.

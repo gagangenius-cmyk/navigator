@@ -19,6 +19,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { useAuth } from '@/contexts/AuthContext';
 import DailyLeadWork from '@/components/dashboard/DailyLeadWork';
 import CollectionsOverview from '@/components/dashboard/CollectionsOverview';
+import SalesProjectionOverview from '@/components/dashboard/SalesProjectionOverview';
 
 interface DashboardStats {
   totalLeads: number;
@@ -244,6 +245,10 @@ export default function CounselorDashboard() {
       </div>
 
       {/* What the counselor did on their leads, per day, and which status the leads moved into */}
+      <div className="mt-6">
+        <SalesProjectionOverview />
+      </div>
+
       <CollectionsOverview />
 
       <DailyLeadWork />

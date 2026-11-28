@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
-import { canViewAllBranches, isBranchManagerOrCeo, isCeo, isFinanceOrAccounts, isFoe } from '@/lib/roleChecks';
+import { isCeo } from '@/lib/roleChecks';
+import { moneyScope } from '@/lib/moneyScope';
 import { resolveBranchCurrency } from '@/lib/branchCurrency';
 import { dubaiToday } from '@/lib/dubaiDate';
 import { addMonths, toCents } from '@/lib/installments';
@@ -38,9 +39,7 @@ export async function GET(request: NextRequest) {
 
   try {
     await ensureInstallmentColumns();
-    const scope = isCeo(auth) || canViewAllBranches(auth) || isFinanceOrAccounts(auth)
-      ? 'all'
-      : isBranchManagerOrCeo(auth) || isFoe(auth) ? 'branch' : 'own';
+    const scope = moneyScope(auth);
     const scopeSql = scope === 'branch'
       ? 'AND COALESCE(ct.branch_id, l.branch, o.branchId) = :branch'
       : scope === 'own'

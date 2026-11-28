@@ -115,7 +115,7 @@ export default function CollectionsOverview() {
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-white p-4 xl:col-span-2">
-              <h3 className="text-sm font-semibold text-slate-900">Payment projection ({t.currency})</h3>
+              <h3 className="text-sm font-semibold text-slate-900">Balance collection forecast ({t.currency})</h3>
               <p className="mt-1 text-xs text-slate-500">Expected from unpaid instalments by due month; overdue not included</p>
               <div className="mt-3 h-52">
                 {t.projection.every((p) => !p.amount) ? (
@@ -133,7 +133,7 @@ export default function CollectionsOverview() {
                 )}
               </div>
               <table className="sr-only">
-                <caption>Payment projection by month</caption>
+                <caption>Balance collection forecast by month</caption>
                 <tbody>{t.projection.map((p) => <tr key={p.month}><th>{monthLabel(p.month)}</th><td>{money(t.currency, p.amount)}</td></tr>)}</tbody>
               </table>
             </div>

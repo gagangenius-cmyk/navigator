@@ -13,7 +13,7 @@ import {
   Eye, CheckCircle, Clock,
   Target, X, Save, LayoutList, LayoutGrid, Briefcase, MessageSquare, Settings,
   Receipt, AlertCircle, Printer, Loader2, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, RotateCcw, ExternalLink, XCircle,
-  ClipboardCheck, Table2, Send, Sparkles, Flame, FilePlus2
+  ClipboardCheck, Table2, Send, Sparkles, Flame, FilePlus2, TrendingUp
 } from 'lucide-react';
 import LeadKanbanSimple from './LeadKanbanSimple';
 import ConversationHistoryModal from '@/components/shared/ConversationHistoryModal';
@@ -27,6 +27,7 @@ import { priorityChoices } from '@/lib/leadPriorities';
 import { isBranchManagerOrCeo, isCeo, isFoe, isFoeOrBranchManagerOrCeo, isCounsellor, isCeoOrDirectorOfSales } from '@/lib/roleChecks';
 import { getLeadBranchDetails, printReceipt as printReceiptDocument } from '@/lib/receiptTemplate';
 import { activityLabel } from '@/lib/activityLabels';
+import ProjectionModal from '@/components/projections/ProjectionModal';
 
 interface LeadManagementProps {
   onLeadSelect?: (lead: Lead) => void;
@@ -347,6 +348,20 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
   const [bulkActionSaving, setBulkActionSaving] = useState(false);
   const [showBulkTransferModal, setShowBulkTransferModal] = useState(false);
   const [showSendTemplate, setShowSendTemplate] = useState(false);
+  // Open sales projections by lead id, for the badge on each lead.
+  const [projections, setProjections] = useState<Record<number, { amount: string; currency: string }>>({});
+  const [projectionLead, setProjectionLead] = useState<{ id: number; name: string } | null>(null);
+  const loadProjections = async () => {
+    try {
+      const res = await fetch('/api/lead-projections', { cache: 'no-store' });
+      if (!res.ok) return;
+      const json = await res.json();
+      setProjections(Object.fromEntries(json.projections.map((p: { leadId: number; amount: string; currency: string }) => [p.leadId, p])));
+    } catch {
+      // The badge is informational; the list works without it.
+    }
+  };
+  useEffect(() => { loadProjections(); }, []);
   const [bulkTransferSearch, setBulkTransferSearch] = useState('');
 
   const { user } = useAuth();
@@ -2415,6 +2430,12 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
                                 </button>
                               )}
                               <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-semibold text-gray-600">#{lead.id}</span>
+                              {projections[Number(lead.id)] && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-blue-100 px-2 py-0.5 text-xs font-semibold text-blue-800" title="Sales projection">
+                                  <TrendingUp className="h-3 w-3" />
+                                  {projections[Number(lead.id)].currency} {Number(projections[Number(lead.id)].amount).toLocaleString()}
+                                </span>
+                              )}
                               <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${getQualityColor(lead.lead_quality || 'Unknown')}`}>
                                 {lead.lead_quality || 'No Quality'}
                               </span>
@@ -2557,6 +2578,9 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
                           >
                             <ExternalLink className="h-4 w-4" />
                           </Link>
+                          <button onClick={() => setProjectionLead({ id: Number(lead.id), name })} className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-blue-600 text-white hover:bg-blue-700" title="Sales projection" aria-label="Sales projection">
+                            <TrendingUp className="h-4 w-4" />
+                          </button>
                           <button onClick={() => openLeadActionModal(lead, 'appointment')} className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100" title="Book appointment">
                             <Calendar className="h-4 w-4" />
                           </button>
@@ -2825,6 +2849,14 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
                           title="View lead"
                         >
                           <Eye className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => setProjectionLead({ id: Number(lead.id), name })}
+                          className={projections[Number(lead.id)] ? 'rounded bg-blue-600 p-0.5 text-white' : 'text-blue-600 hover:text-blue-900'}
+                          title={projections[Number(lead.id)] ? `Sales projection: ${projections[Number(lead.id)].currency} ${Number(projections[Number(lead.id)].amount).toLocaleString()}` : 'Add sales projection'}
+                          aria-label="Sales projection"
+                        >
+                          <TrendingUp className="w-4 h-4" />
                         </button>
                         <button
                           onClick={() => openLeadActionModal(lead, 'appointment')}
@@ -4125,6 +4157,15 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
             </div>
           </div>
         </div>
+      )}
+
+      {projectionLead && (
+        <ProjectionModal
+          leadId={projectionLead.id}
+          leadName={projectionLead.name}
+          onClose={() => setProjectionLead(null)}
+          onSaved={() => { setProjectionLead(null); loadProjections(); }}
+        />
       )}
 
       {conversationHistoryLeadId && (

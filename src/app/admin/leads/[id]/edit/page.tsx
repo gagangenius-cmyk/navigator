@@ -13,6 +13,7 @@ import {
 } from '@/components/leads/LeadFormFields';
 import { useLeadStatuses } from '@/hooks/useLeadStatuses';
 import { useLeadTypes } from '@/hooks/useLeadTypes';
+import LeadProjectionCard from '@/components/projections/LeadProjectionCard';
 import { DEFAULT_LEAD_PRIORITY, priorityChoices } from '@/lib/leadPriorities';
 
 interface LeadFormData {
@@ -518,6 +519,9 @@ export default function AdminEditLeadPage() {
         onBack={() => router.push('/admin/leads')}
         badge={<span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-700">Lead #{leadId}</span>}
       />
+
+      {/* Outside the form: its buttons must not submit the lead. */}
+      <LeadProjectionCard leadId={Number(leadId)} leadName={[formData.firstName, formData.lastName].filter(Boolean).join(' ') || `Lead #${leadId}`} />
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <FormSection icon={User} title="Lead Information" description="Name and how to reach this person">
