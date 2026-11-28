@@ -25,6 +25,7 @@ interface LeaveRequest {
   status: string;
   reason: string | null;
   applied_at: string;
+  review_notes?: string | null;
 }
 
 interface EmployeeOption {
@@ -180,6 +181,21 @@ export default function MyLeavePage() {
     });
     setDocumentFile(null);
     setMessage(null);
+  };
+
+  const withdrawRequest = async (leaveId: string) => {
+    setMessage(null);
+    const res = await fetch('/api/hr/self/leave', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leave_id: leaveId, action: 'cancel' }),
+    });
+    const json = await res.json().catch(() => ({}));
+    setMessage(res.ok ? { type: 'success', text: 'Leave application withdrawn.' } : { type: 'error', text: json.error || 'Failed to withdraw the application' });
+    if (res.ok) {
+      if (editingLeaveId === leaveId) cancelEditing();
+      await load();
+    }
   };
 
   const cancelEditing = () => {
@@ -360,13 +376,12 @@ export default function MyLeavePage() {
                     : `${request.start_date} – ${request.end_date} (${request.days_requested} days)`}
                 </p>
                 {request.reason && <p className="mt-1 text-xs text-slate-500">{request.reason}</p>}
+                {request.review_notes && request.status !== 'Pending' && <p className="mt-1 text-xs text-slate-600">Note: {request.review_notes}</p>}
                 {request.status === 'Pending' && (
-                  <button
-                    onClick={() => startEditingRequest(request)}
-                    className="mt-2 text-xs font-medium text-blue-600 hover:text-blue-800"
-                  >
-                    Edit
-                  </button>
+                  <div className="mt-2 flex gap-4">
+                    <button onClick={() => startEditingRequest(request)} className="text-xs font-medium text-blue-600 hover:text-blue-800">Edit</button>
+                    <button onClick={() => withdrawRequest(request.leave_id)} className="text-xs font-medium text-rose-600 hover:text-rose-800">Withdraw</button>
+                  </div>
                 )}
               </div>
             ))}

@@ -6,6 +6,8 @@ import { SearchableSelect } from '@/components/ui/searchable-select';
 import { Drawer } from '@/components/ui/drawer';
 import { PhotoDropzone } from '@/components/ui/photo-dropzone';
 import { DataTable } from '@/components/ui/data-table';
+import LeaveRequestsPanel from './LeaveRequestsPanel';
+import LeavePolicyPanel from './LeavePolicyPanel';
 import { useSortableData, SortableTh } from '@/components/ui/sortable-th';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent, ComponentType, ReactNode } from 'react';
@@ -305,28 +307,10 @@ const modules: Array<{
   { key: 'exit-interview', number: '4.9', title: 'Exit Interview & Feedback', description: 'Capture reasons, ratings, retention signals, and feedback notes.', href: '/admin/hr/exit-interview', icon: MessageSquareText },
 ];
 
-const leaveTypeOptions: LeaveType[] = [
-  'Annual Leave',
-  'Sick Leave',
-  'Emergency Leave',
-  'Maternity Leave',
-  'Paternity Leave',
-  'Hajj Leave',
-  'Bereavement Leave',
-  'Unpaid Leave',
-  'Compensatory Leave',
-];
 const separationReasons: SeparationReason[] = ['Resignation', 'Termination', 'Retirement', 'Death', 'Mutual'];
 const exitLeavingReasons: ExitReasonLeaving[] = ['Better Opportunity', 'Salary', 'Relocation', 'Personal', 'Termination', 'Other'];
 const workLocationOptions = ['Onshore', 'Offshore', 'Remote-UAE', 'GCC-Branch'] as const;
 const employmentTypeOptions = ['Full-time', 'Contract', 'Freelance', 'Part-time'] as const;
-const departmentOptions = [
-  { value: '', label: 'Unassigned' },
-  { value: '1', label: 'Sales' },
-  { value: '2', label: 'Operations' },
-  { value: '3', label: 'Admin' },
-];
-
 const formatDate = (value?: string | null) => {
   if (!value) return 'Not set';
   const date = new Date(value);
@@ -360,13 +344,6 @@ const estimateEOSB = (monthlyBasicSalary: number, yearsOfService: number, separa
   }
 
   return Math.round(dailyRate * gratuityDays);
-};
-
-const departmentName = (department?: number | null) => {
-  if (department === 1) return 'Sales';
-  if (department === 2) return 'Operations';
-  if (department === 3) return 'Admin';
-  return 'Unassigned';
 };
 
 const statusBadge = (status: string) => {
@@ -465,6 +442,9 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
     ) : null
   );
   const [payrollCurrency, setPayrollCurrency] = useState(currencyCode || 'AED');
+  const [departments, setDepartments] = useState<Array<{ id: number; name: string }>>([]);
+  const departmentName = (id?: number | null) => departments.find((d) => d.id === id)?.name || 'Unassigned';
+  const departmentOptions = [{ value: '', label: 'Unassigned' }, ...departments.map((d) => ({ value: String(d.id), label: d.name }))];
   const emptyEmployeeForm = {
     name: '',
     email: '',
@@ -646,7 +626,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         const [employeeResponse, attendanceResponse, leaveResponse, eosbResponse, payslipResponse, exitChecklistResponse, letterResponse, exitInterviewResponse, leaveTypesResponse] = await Promise.all([
           fetch('/api/admin/employees?limit=100'),
           fetch('/api/admin/hr/attendance?limit=100'),
-          fetch('/api/admin/hr/leave?limit=100'),
+          fetch('/api/admin/hr/leave?limit=200'),
           fetch('/api/admin/hr/eosb?limit=100'),
           fetch('/api/admin/hr/payslips?limit=100'),
           fetch('/api/admin/hr/exit-checklist?limit=100'),
@@ -666,6 +646,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         const leaveTypesJson = leaveTypesResponse.ok ? await leaveTypesResponse.json() : null;
 
         const loadedEmployees = employeeJson?.data || [];
+        const loadedDepartmentName = (id?: number | null) => (leaveTypesJson?.departments || []).find((d: { id: number; name: string }) => d.id === id)?.name || 'Unassigned';
         setEmployees(loadedEmployees);
         setEmployeeSummary(employeeJson?.summary || null);
         setSelectedEmployeeId(loadedEmployees[0]?.id || null);
@@ -676,7 +657,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         setLeaveForm((previous) => ({
           ...previous,
           employee_id: String(loadedEmployees[0]?.id || ''),
-          manager_id: String(loadedEmployees[1]?.id || loadedEmployees[0]?.id || ''),
+          manager_id: '',
         }));
         setEosbForm((previous) => ({
           ...previous,
@@ -686,7 +667,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         setPayslipForm((previous) => ({
           ...previous,
           employee_id: String(loadedEmployees[0]?.id || ''),
-          department: departmentName(loadedEmployees[0]?.department),
+          department: loadedDepartmentName(loadedEmployees[0]?.department),
           authorised_by: String(loadedEmployees[0]?.id || ''),
         }));
         setExitChecklistForm((previous) => ({
@@ -697,7 +678,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         setLetterForm((previous) => ({
           ...previous,
           employee_id: String(loadedEmployees[0]?.id || ''),
-          department: departmentName(loadedEmployees[0]?.department),
+          department: loadedDepartmentName(loadedEmployees[0]?.department),
           generated_by: String(loadedEmployees[0]?.id || ''),
         }));
         setExitInterviewForm((previous) => ({
@@ -709,7 +690,12 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         setLeaves(leaveJson?.requests || []);
         setLeaveEntitlements(leaveJson?.entitlements || []);
         setLeaveBalances(leaveJson?.balances || []);
+        if (activeModule === 'leave-management' && loadedEmployees[0]) {
+          const balanceResponse = await fetch(`/api/admin/hr/leave?limit=1&employee_id=${loadedEmployees[0].id}`);
+          if (balanceResponse.ok) setLeaveBalances((await balanceResponse.json()).balances || []);
+        }
         setAvailableLeaveTypes(leaveTypesJson?.leaveTypes || []);
+        setDepartments(leaveTypesJson?.departments || []);
         setEosbSettlements(eosbJson?.settlements || []);
         setPayslips(payslipJson?.payslips || []);
         setExitChecklists(exitChecklistJson?.checklists || []);
@@ -1303,7 +1289,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
   const deleteAttendanceRecord = async (attendanceId: string) => {
     if (!confirm('Delete this attendance record?')) return;
     const response = await fetch(`/api/admin/hr/attendance?attendance_id=${encodeURIComponent(attendanceId)}`, { method: 'DELETE' });
-    if (response.ok) await refreshAttendance();
+    if (response.ok) await refreshAttendance(); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
   };
 
   const renderAttendance = () => (
@@ -1523,36 +1509,32 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         <Metric label="Rejected" value={leaves.filter((leave) => leave.status === 'Rejected').length.toString()} />
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="border-b border-slate-200 p-4">
-          <h3 className="text-lg font-semibold text-slate-950">UAE Leave Entitlements</h3>
-        </div>
-        <div className="overflow-x-auto">
-        <table className="min-w-full divide-y divide-slate-200">
-          <thead className="bg-slate-50">
-            <tr>
-              {['Type', 'Entitlement', 'Pay Category', 'Notes'].map((head) => (
-                <th key={head} className="px-4 py-3 text-left text-xs font-semibold uppercase text-slate-500">{head}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {(leaveEntitlements.length ? leaveEntitlements : leaveTypeOptions.map((type) => ({ type, entitlementDays: 0, category: 'Policy', notes: 'Configured by HR policy.' }))).map((entitlement) => (
-              <tr key={entitlement.type}>
-                <td className="px-4 py-3 text-sm font-medium text-slate-900">{entitlement.type}</td>
-                <td className="px-4 py-3 text-sm text-slate-700">{entitlement.entitlementDays || 'Policy based'} days</td>
-                <td className="px-4 py-3 text-sm text-slate-700">{entitlement.category}</td>
-                <td className="px-4 py-3 text-sm text-slate-600">{entitlement.notes}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
+      <LeaveRequestsPanel requests={leaves} canDelete={canDelete} onChanged={() => refreshLeaveData()} />
+
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-4">
+        <label className="text-sm font-medium text-slate-700" htmlFor="leave-balance-employee">Leave balance of</label>
+        <select
+          id="leave-balance-employee"
+          value={leaveForm.employee_id}
+          onChange={async (event) => {
+            setLeaveForm((previous) => ({ ...previous, employee_id: event.target.value }));
+            await refreshLeaveData(event.target.value);
+          }}
+          className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+        >
+          {employees.map((employee) => <option key={employee.id} value={String(employee.id)}>{employee.name}</option>)}
+        </select>
       </div>
+
+      <LeavePolicyPanel onChanged={async () => {
+        const response = await fetch('/api/hr/leave-types', { cache: 'no-store' });
+        if (response.ok) setAvailableLeaveTypes((await response.json()).leaveTypes);
+        await refreshLeaveData();
+      }} />
 
       <DataTable
         headers={['Leave Type', 'Entitlement', 'Used', 'Pending', 'Remaining']}
-        rows={(leaveBalances.length ? leaveBalances : leaveTypeOptions.map((type) => ({
+        rows={(leaveBalances.length ? leaveBalances : availableLeaveTypes.map((type) => ({
           balance_id: type,
           employee_id: leaveForm.employee_id,
           leave_type: type,
@@ -1599,6 +1581,8 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
                 if (response.ok) {
                   setCompOffCreditDays('');
                   await refreshLeaveData(leaveForm.employee_id);
+                } else {
+                  window.toast?.error(await parseFormError(response, 'Failed to credit Comp Off days'));
                 }
               } finally {
                 setCreditingCompOff(false);
@@ -1614,98 +1598,6 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         </div>
       )}
 
-      <DataTable
-        headers={['Employee', 'Type', 'Dates', 'Days', 'Flow', 'Manager', 'HR', 'Notes', 'Action']}
-        rows={leaves.map((leave) => [
-          leave.employee_name || `Employee ${leave.employee_id}`,
-          leave.leave_type,
-          leave.early_leave_time
-            ? `${formatDate(leave.start_date)}, left at ${formatEarlyLeaveTime(leave.early_leave_time)}`
-            : `${formatDate(leave.start_date)} - ${formatDate(leave.end_date)}`,
-          String(leave.days_requested),
-          <div key={`${leave.leave_id}-flow`} className="space-y-1">
-            {statusBadge(leave.workflow_status || 'Manager Review')}
-            <div>{statusBadge(leave.status)}</div>
-          </div>,
-          <div key={`${leave.leave_id}-manager`} className="space-y-1">
-            <div>{leave.manager_name || leave.manager_id || 'Auto assign'}</div>
-            {statusBadge(leave.manager_status || 'Pending')}
-          </div>,
-          <div key={`${leave.leave_id}-hr`} className="space-y-1">
-            <div>{leave.reviewed_by_name || leave.reviewed_by || 'Pending'}</div>
-            {statusBadge(leave.hr_status || 'Pending')}
-          </div>,
-          [
-            leave.reason,
-            leave.medical_certificate_required ? 'Medical certificate required' : '',
-            leave.manager_comment,
-            leave.review_notes,
-          ].filter(Boolean).join(' | ') || 'None',
-          (leave.status === 'Pending' && canUpdate) || canDelete ? (
-            <div className="flex flex-wrap gap-2">
-              {leave.status === 'Pending' && canUpdate && (leave.workflow_status === 'HR Confirmation' ? ['Approved', 'Rejected'] : [] as string[]).map((status) => (
-                <button
-                  key={status}
-                  type="button"
-                  onClick={async () => {
-                    const response = await fetch('/api/admin/hr/leave', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        leave_id: leave.leave_id,
-                        status,
-                        reviewed_by: String(selectedEmployeeId || ''),
-                        review_notes: status === 'Approved' && leave.manager_status === 'Rejected' ? 'HR override: approved after manager rejection' : `${status} by HR`,
-                      }),
-                    });
-                    if (response.ok) await refreshLeaveData(leaveForm.employee_id);
-                  }}
-                  className={`rounded-md px-3 py-1 text-xs font-medium ${status === 'Approved' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}
-                >
-                  HR {status}
-                </button>
-              ))}
-              {leave.status === 'Pending' && canUpdate && (leave.workflow_status !== 'HR Confirmation' ? ['Approved', 'Rejected'] : [] as string[]).map((managerStatus) => (
-                <button
-                  key={managerStatus}
-                  type="button"
-                  onClick={async () => {
-                    const response = await fetch('/api/admin/hr/leave', {
-                      method: 'PUT',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        leave_id: leave.leave_id,
-                        stage: 'manager',
-                        manager_status: managerStatus,
-                        manager_id: leave.manager_id || leaveForm.manager_id || String(selectedEmployeeId || ''),
-                        manager_comment: `${managerStatus} by manager`,
-                      }),
-                    });
-                    if (response.ok) await refreshLeaveData(leaveForm.employee_id);
-                  }}
-                  className={`rounded-md px-3 py-1 text-xs font-medium ${managerStatus === 'Approved' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}
-                >
-                  Manager {managerStatus}
-                </button>
-              ))}
-              {canDelete && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!confirm('Delete this leave request?')) return;
-                    const response = await fetch(`/api/admin/hr/leave?leave_id=${encodeURIComponent(leave.leave_id)}`, { method: 'DELETE' });
-                    if (response.ok) await refreshLeaveData(leaveForm.employee_id);
-                  }}
-                  className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-rose-700"
-                  title="Delete leave request"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          ) : 'None',
-        ])}
-      />
     </div>
   );
 
@@ -1780,7 +1672,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
         <label className="block">
           <span className="text-sm font-medium text-slate-700">Leave Type</span>
           <SearchableSelect value={leaveForm.leave_type} onChange={(event) => setLeaveForm({ ...leaveForm, leave_type: event.target.value as LeaveType })} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" required>
-            {(availableLeaveTypes.length ? availableLeaveTypes : leaveTypeOptions).map((type) => <option key={type}>{type}</option>)}
+            {availableLeaveTypes.map((type) => <option key={type}>{type}</option>)}
           </SearchableSelect>
         </label>
         <label className="block">
@@ -1933,7 +1825,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
               onClick={async () => {
                 if (!confirm('Delete this EOSB settlement?')) return;
                 const response = await fetch(`/api/admin/hr/eosb?eosb_id=${encodeURIComponent(settlement.eosb_id || '')}`, { method: 'DELETE' });
-                if (response.ok) await refreshEOSBData(eosbForm.employee_id);
+                if (response.ok) await refreshEOSBData(eosbForm.employee_id); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
               }}
               className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-rose-700"
               title="Delete settlement"
@@ -2119,7 +2011,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
               onClick={async () => {
                 if (!confirm('Delete this payslip?')) return;
                 const response = await fetch(`/api/admin/hr/payslips?payslip_id=${encodeURIComponent(payslip.payslip_id)}`, { method: 'DELETE' });
-                if (response.ok) await refreshPayslipData(payslipForm.employee_id);
+                if (response.ok) await refreshPayslipData(payslipForm.employee_id); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
               }}
               className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-rose-700"
               title="Delete payslip"
@@ -2336,7 +2228,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
               onClick={async () => {
                 if (!confirm('Delete this offboarding checklist?')) return;
                 const response = await fetch(`/api/admin/hr/exit-checklist?checklist_id=${encodeURIComponent(checklist.checklist_id)}`, { method: 'DELETE' });
-                if (response.ok) await refreshExitChecklistData(exitChecklistForm.employee_id);
+                if (response.ok) await refreshExitChecklistData(exitChecklistForm.employee_id); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
               }}
               className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-rose-700"
               title="Delete checklist"
@@ -2373,7 +2265,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
                         notes: status === 'Pending' ? 'Reopened' : `${status} by ${item.owner_role}`,
                       }),
                     });
-                    if (response.ok) await refreshExitChecklistData(exitChecklistForm.employee_id);
+                    if (response.ok) await refreshExitChecklistData(exitChecklistForm.employee_id); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
                   }}
                   className={`rounded-md px-3 py-1 text-xs font-medium ${status === 'Completed' ? 'bg-emerald-600 text-white' : status === 'Waived' ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-700'}`}
                 >
@@ -2475,7 +2367,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
               onClick={async () => {
                 if (!confirm('Delete this letter?')) return;
                 const response = await fetch(`/api/admin/hr/letters?letter_id=${encodeURIComponent(letter.letter_id)}`, { method: 'DELETE' });
-                if (response.ok) await refreshLetterData(letterForm.employee_id);
+                if (response.ok) await refreshLetterData(letterForm.employee_id); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
               }}
               className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-rose-700"
               title="Delete letter"
@@ -2635,7 +2527,7 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
               onClick={async () => {
                 if (!confirm('Delete this exit interview record?')) return;
                 const response = await fetch(`/api/admin/hr/exit-interviews?exit_id=${encodeURIComponent(interview.exit_id)}`, { method: 'DELETE' });
-                if (response.ok) await refreshExitInterviewData(exitInterviewForm.employee_id);
+                if (response.ok) await refreshExitInterviewData(exitInterviewForm.employee_id); else window.toast?.error(await parseFormError(response, 'The action could not be completed'));
               }}
               className="rounded-md border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-rose-700"
               title="Delete interview record"
@@ -2819,11 +2711,18 @@ export default function HRModuleSuite({ activeModule = 'employee-data-sheet' }: 
   };
 
   const refreshLeaveData = async (employeeId = leaveForm.employee_id) => {
-    const response = await fetch(`/api/admin/hr/leave?limit=100${employeeId ? `&employee_id=${encodeURIComponent(employeeId)}` : ''}`);
-    const json = await response.json();
-    setLeaves(json.requests || []);
-    setLeaveEntitlements(json.entitlements || []);
-    setLeaveBalances(json.balances || []);
+    const [listResponse, balanceResponse] = await Promise.all([
+      fetch('/api/admin/hr/leave?limit=200', { cache: 'no-store' }),
+      fetch(`/api/admin/hr/leave?limit=1${employeeId ? `&employee_id=${encodeURIComponent(employeeId)}` : ''}`, { cache: 'no-store' }),
+    ]);
+    const list = await listResponse.json();
+    if (!listResponse.ok) {
+      window.toast?.error(list.error || 'Failed to load leave requests');
+      return;
+    }
+    setLeaves(list.requests || []);
+    setLeaveEntitlements(list.entitlements || []);
+    if (balanceResponse.ok) setLeaveBalances((await balanceResponse.json()).balances || []);
   };
 
   const refreshEOSBData = async (employeeId = eosbForm.employee_id) => {

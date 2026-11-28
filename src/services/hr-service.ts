@@ -1,6 +1,6 @@
 import { EARLY_LEAVE, formatEarlyLeaveTime, isEarlyLeaveTime } from '@/lib/earlyLeave';
 import { dubaiToday } from '@/lib/dubaiDate';
-import { QueryTypes } from 'sequelize';
+import { QueryTypes, type Transaction } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
 import crypto from 'crypto';
 import { ModuleNotificationService } from '@/services/module-notification-service';
@@ -9,6 +9,10 @@ import { resolveBranchCurrency } from '@/lib/branchCurrency';
 import { resolveEmployeeTimezone, formatInTimezone } from '@/lib/branchTimezone';
 import { hashPassword } from '@/lib/auth';
 import { sendEmail } from '@/lib/mailer';
+import type { User } from '@/lib/auth';
+import { canCancelLeave, leaveDecisionBlocker } from '@/lib/leaveAccess';
+import { getActiveLeaveTypeNames, getLeavePolicy } from '@/lib/leaveTypes';
+import { LeaveError } from '@/lib/leaveError';
 
 type WorkforceRow = {
   totalEmployees: number;
@@ -63,17 +67,8 @@ type HiringRow = {
   joinedThisYear: number;
 };
 type CountRow = { total: number };
-export type HRLeaveType =
-  | 'Annual Leave'
-  | 'Sick Leave'
-  | 'Maternity Leave'
-  | 'Paternity Leave'
-  | 'Hajj Leave'
-  | 'Bereavement Leave'
-  | 'Unpaid Leave'
-  | 'Compensatory Leave'
-  | 'Emergency Leave'
-  | 'Early Leave';
+// Leave types are rows in crm_leave_type (see lib/leaveTypes.ts).
+export type HRLeaveType = string;
 type HRLeaveStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
 type HRManagerLeaveStatus = 'Pending' | 'Approved' | 'Rejected';
 type HRLeaveWorkflowStatus = 'Manager Review' | 'HR Confirmation' | 'Completed' | 'Cancelled';
@@ -144,17 +139,16 @@ type HRLeaveInput = {
   reason?: string | null;
   document_url?: string | null;
 };
-type HRLeaveReviewInput = {
-  leave_id: string;
-  status: Extract<HRLeaveStatus, 'Approved' | 'Rejected' | 'Cancelled'>;
-  reviewed_by?: string | null;
-  review_notes?: string | null;
-};
-type HRLeaveManagerReviewInput = {
-  leave_id: string;
-  manager_status: Extract<HRManagerLeaveStatus, 'Approved' | 'Rejected'>;
-  manager_id?: string | null;
-  manager_comment?: string | null;
+type LeaveRow = {
+  employee_id: string;
+  manager_id: string | null;
+  leave_type: HRLeaveType;
+  status: HRLeaveStatus;
+  branch: number | null;
+  start_date: string;
+  end_date: string;
+  early_leave_time: string | null;
+  employee_name: string | null;
 };
 type EmployeeRecipientRow = {
   id: number;
@@ -296,25 +290,6 @@ const nullableNumber = (value: unknown) => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 const currentYear = () => new Date().getFullYear();
-const leaveEntitlements: Array<{
-  type: HRLeaveType;
-  entitlementDays: number;
-  category: 'Paid' | 'Partial Pay' | 'Unpaid' | 'Earned';
-  notes: string;
-}> = [
-  { type: 'Annual Leave', entitlementDays: 30, category: 'Paid', notes: '30 calendar days per year after 1 year; accrual tracked from day 1.' },
-  { type: 'Sick Leave', entitlementDays: 90, category: 'Partial Pay', notes: '15 full pay, 30 half pay, 45 unpaid; medical certificate required after 3 days.' },
-  { type: 'Maternity Leave', entitlementDays: 60, category: 'Partial Pay', notes: '45 full pay and 15 half pay; female employees only.' },
-  { type: 'Paternity Leave', entitlementDays: 5, category: 'Paid', notes: '5 days to be used within 6 months of birth.' },
-  { type: 'Hajj Leave', entitlementDays: 30, category: 'Unpaid', notes: '30 unpaid days once during employment; Muslim employees only.' },
-  { type: 'Bereavement Leave', entitlementDays: 5, category: 'Paid', notes: '3 to 5 days based on relationship and company policy.' },
-  { type: 'Unpaid Leave', entitlementDays: 0, category: 'Unpaid', notes: 'Manager discretion; salary deducted pro-rata.' },
-  { type: 'Compensatory Leave', entitlementDays: 0, category: 'Earned', notes: 'Earned against overtime worked and linked to attendance OT records.' },
-  { type: 'Emergency Leave', entitlementDays: 5, category: 'Paid', notes: 'Short-notice emergency leave, manager discretion; capped at 5 days per year.' },
-  { type: 'Early Leave', entitlementDays: 0, category: 'Paid', notes: 'Leaving work early on a working day; needs manager approval, no fixed yearly balance.' },
-];
-const leaveTypeNames = leaveEntitlements.map((item) => item.type);
-
 const calculateCalendarDays = (startDate: string, endDate: string) => {
   const start = new Date(`${startDate}T00:00:00`);
   const end = new Date(`${endDate}T00:00:00`);
@@ -324,12 +299,12 @@ const calculateCalendarDays = (startDate: string, endDate: string) => {
 
 const eachDate = (startDate: string, endDate: string) => {
   const dates: string[] = [];
-  const cursor = new Date(`${startDate}T00:00:00`);
-  const end = new Date(`${endDate}T00:00:00`);
+  const cursor = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
 
   while (cursor <= end) {
     dates.push(cursor.toISOString().slice(0, 10));
-    cursor.setDate(cursor.getDate() + 1);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
   return dates;
@@ -350,12 +325,6 @@ const maskIban = (iban?: string | null) => {
 };
 
 const jsonString = (value: unknown) => JSON.stringify(value || []);
-const departmentLabel = (department?: number | null) => {
-  if (department === 1) return 'Sales';
-  if (department === 2) return 'Operations';
-  if (department === 3) return 'Admin';
-  return 'Unassigned';
-};
 const renderTemplate = (template: string, values: Record<string, string | number | null | undefined>) => (
   template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => String(values[key] ?? ''))
 );
@@ -439,8 +408,17 @@ const defaultLetterTemplates: Array<{
 ];
 
 export class HRService {
-  static getLeaveEntitlements() {
-    return leaveEntitlements;
+  static async getLeaveEntitlements() {
+    return (await getLeavePolicy()).map((p) => ({ type: p.name, entitlementDays: p.entitlementDays, category: p.category, notes: p.notes }));
+  }
+
+  /** Department name from crm_department. */
+  static async getDepartmentName(departmentId?: number | null): Promise<string> {
+    if (!departmentId) return 'Unassigned';
+    const [row] = await sequelize.query<{ name: string }>(
+      'SELECT name FROM crm_department WHERE id = :departmentId', { replacements: { departmentId }, type: QueryTypes.SELECT }
+    );
+    return row?.name || 'Unassigned';
   }
 
   // Memoized (in-flight-deduped) the same way as ensureLeaveManagementTables
@@ -655,7 +633,16 @@ export class HRService {
   }
 
   static async deleteLeaveRequest(leaveId: string) {
+    await this.ensureLeaveManagementTables();
+    await this.ensureAttendanceRecordTable();
+    const [leave] = await sequelize.query<{ employee_id: string; leave_type: HRLeaveType; year: number }>(
+      'SELECT employee_id, leave_type, YEAR(start_date) AS year FROM crm_hr_leave_requests WHERE leave_id = :leaveId',
+      { replacements: { leaveId }, type: QueryTypes.SELECT }
+    );
+    if (!leave) return;
+    await this.clearLeaveAttendance(leaveId, leave.employee_id);
     await sequelize.query('DELETE FROM crm_hr_leave_requests WHERE leave_id = :leaveId', { replacements: { leaveId } });
+    await this.syncLeaveBalance(leave.employee_id, leave.leave_type, Number(leave.year));
     return { leave_id: leaveId };
   }
 
@@ -1135,8 +1122,11 @@ export class HRService {
   // weekly-off day that falls inside it. A day is only ever excluded once
   // even if it's both a holiday and a weekly off day.
   static async calculateWorkingDays(startDate: string, endDate: string, employeeId: string): Promise<number> {
-    const calendarDays = calculateCalendarDays(startDate, endDate);
-    if (!calendarDays) return 0;
+    return (await this.getWorkingDates(startDate, endDate, employeeId)).length;
+  }
+
+  static async getWorkingDates(startDate: string, endDate: string, employeeId: string): Promise<string[]> {
+    if (!calculateCalendarDays(startDate, endDate)) return [];
     await this.ensureHolidaysTable();
 
     const [employee] = await sequelize.query<{ branch: number | null }>(
@@ -1158,14 +1148,9 @@ export class HRService {
 
     const weeklyOffDays = await this.getWeeklyOffDays(employee?.branch ?? null);
 
-    let workingDays = 0;
-    for (const date of eachDate(startDate, endDate)) {
-      if (holidayDates.has(date)) continue;
-      const dayOfWeek = new Date(`${date}T00:00:00`).getDay();
-      if (weeklyOffDays.includes(dayOfWeek)) continue;
-      workingDays++;
-    }
-    return workingDays;
+    return eachDate(startDate, endDate).filter((date) => (
+      !holidayDates.has(date) && !weeklyOffDays.includes(new Date(`${date}T00:00:00Z`).getUTCDay())
+    ));
   }
 
   private static leaveManagementTablesReady: Promise<void> | null = null;
@@ -1193,7 +1178,7 @@ export class HRService {
         leave_id CHAR(36) PRIMARY KEY,
         employee_id CHAR(36) NOT NULL,
         manager_id CHAR(36) NULL,
-        leave_type ENUM('Annual Leave', 'Sick Leave', 'Maternity Leave', 'Paternity Leave', 'Hajj Leave', 'Bereavement Leave', 'Unpaid Leave', 'Compensatory Leave', 'Emergency Leave', 'Early Leave') NOT NULL,
+        leave_type VARCHAR(80) NOT NULL,
         start_date DATE NOT NULL,
         end_date DATE NOT NULL,
         days_requested DECIMAL(6,2) NOT NULL,
@@ -1225,12 +1210,14 @@ export class HRService {
     await this.addColumnIfMissing('crm_hr_leave_requests', 'manager_comment', 'TEXT NULL AFTER manager_reviewed_at');
     await this.addColumnIfMissing('crm_hr_leave_requests', 'hr_status', "ENUM('Pending', 'Confirmed', 'Overridden') NOT NULL DEFAULT 'Pending' AFTER manager_comment");
     await this.addColumnIfMissing('crm_hr_leave_requests', 'early_leave_time', 'TIME NULL AFTER end_date');
-    await sequelize.query(`
-      ALTER TABLE crm_hr_leave_requests MODIFY COLUMN leave_type ENUM(
-        'Annual Leave', 'Sick Leave', 'Maternity Leave', 'Paternity Leave', 'Hajj Leave',
-        'Bereavement Leave', 'Unpaid Leave', 'Compensatory Leave', 'Emergency Leave', 'Early Leave'
-      ) NOT NULL
-    `);
+    const [typeColumn] = await sequelize.query<{ dataType: string }>(
+      `SELECT DATA_TYPE AS dataType FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'crm_hr_leave_requests' AND COLUMN_NAME = 'leave_type'`,
+      { type: QueryTypes.SELECT }
+    );
+    if (typeColumn?.dataType?.toLowerCase() === 'enum') {
+      await sequelize.query('ALTER TABLE crm_hr_leave_requests MODIFY COLUMN leave_type VARCHAR(80) NOT NULL');
+    }
 
     await sequelize.query(`
       CREATE TABLE IF NOT EXISTS crm_hr_leave_balances (
@@ -1272,29 +1259,20 @@ export class HRService {
 
     const [manager] = await sequelize.query<EmployeeRecipientRow>(
       `
-        SELECT e.id, e.name, e.department
-        FROM crm_employee e
-        LEFT JOIN crm_role r ON r.id = e.role
-        WHERE e.status = 1
-          AND (
-            (:managerId IS NOT NULL AND CAST(e.id AS CHAR) COLLATE utf8mb4_general_ci = :managerId)
-            OR (:managerId IS NULL AND e.department <=> :department AND LOWER(COALESCE(r.name, '')) LIKE '%manager%')
-            OR (:managerId IS NULL AND LOWER(COALESCE(r.name, '')) LIKE '%manager%')
-          )
-        ORDER BY
-          CASE WHEN :managerId IS NOT NULL AND CAST(e.id AS CHAR) COLLATE utf8mb4_general_ci = :managerId THEN 0 ELSE 1 END,
-          CASE WHEN e.department <=> :department THEN 0 ELSE 1 END,
-          e.id ASC
+        SELECT m.id, m.name, m.department
+        FROM crm_employee m
+        LEFT JOIN crm_role r ON r.id = m.role
+        LEFT JOIN crm_employee me ON CAST(me.id AS CHAR) COLLATE utf8mb4_general_ci = :employeeId
+        WHERE m.status = 1
+          AND CAST(m.id AS CHAR) COLLATE utf8mb4_general_ci <> :employeeId
+          AND (CAST(m.id AS CHAR) COLLATE utf8mb4_general_ci = :managerId
+               OR m.id = me.manager_id
+               OR LOWER(COALESCE(r.name, '')) LIKE '%team leader%')
+        ORDER BY (CAST(m.id AS CHAR) COLLATE utf8mb4_general_ci <=> :managerId) DESC,
+                 (m.id <=> me.manager_id) DESC, m.id
         LIMIT 1
       `,
-      {
-        replacements: {
-          employeeId,
-          managerId: managerId || null,
-          department: employee?.department ?? null,
-        },
-        type: QueryTypes.SELECT,
-      }
+      { replacements: { employeeId, managerId: managerId || null }, type: QueryTypes.SELECT }
     );
 
     const [hr] = await sequelize.query<EmployeeRecipientRow>(
@@ -1420,6 +1398,9 @@ export class HRService {
       )
     `);
     await this.addColumnIfMissing('crm_hr_payslips', 'currency_code', "VARCHAR(10) NOT NULL DEFAULT 'AED' AFTER net_salary");
+    // Older databases created this table without the audit columns, which broke the payslip list.
+    await this.addColumnIfMissing('crm_hr_payslips', 'generated_by', 'CHAR(36) NULL');
+    await this.addColumnIfMissing('crm_hr_payslips', 'generated_at', 'DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP');
   }
 
   private static compensationTableReady: Promise<void> | null = null;
@@ -1542,7 +1523,7 @@ export class HRService {
       employeeName: employee.name,
       employeeId: employee.EID || String(employee.id),
       designation: input.designation || 'Employee',
-      department: input.department || departmentLabel(employee.department),
+      department: input.department || (await this.getDepartmentName(employee.department)),
       payPeriod,
       currencyCode,
       basicSalary: input.basic_salary,
@@ -2126,7 +2107,7 @@ export class HRService {
       employee_name: employee.name,
       employee_id: employee.EID || employee.id,
       designation: input.designation || 'Employee',
-      department: input.department || departmentLabel(employee.department),
+      department: input.department || (await this.getDepartmentName(employee.department)),
       joining_date: new Date(employee.doj).toISOString().slice(0, 10),
       last_working_day: input.last_working_day,
       years_of_service: yearsOfService.toFixed(2),
@@ -2171,7 +2152,7 @@ export class HRService {
           issueDate,
           lastWorkingDay: input.last_working_day,
           designation: input.designation || 'Employee',
-          department: input.department || departmentLabel(employee.department),
+          department: input.department || (await this.getDepartmentName(employee.department)),
           renderedBody,
           storageKey: document.storageKey,
           signedUrl: document.signedUrl,
@@ -2623,7 +2604,8 @@ export class HRService {
       replacements.branch = options.branch;
     }
 
-    conditions.push('YEAR(l.start_date) = :year');
+    // ...as are upcoming ones, so next year's approved leave does not vanish.
+    conditions.push("(YEAR(l.start_date) = :year OR l.status = 'Pending' OR l.end_date >= CURDATE())");
     const where = `WHERE ${conditions.join(' AND ')}`;
 
     return sequelize.query(
@@ -2632,6 +2614,7 @@ export class HRService {
           l.leave_id,
           l.employee_id,
           e.name AS employee_name,
+          e.branch,
           l.manager_id,
           manager.name AS manager_name,
           l.leave_type,
@@ -2658,7 +2641,7 @@ export class HRService {
         LEFT JOIN crm_employee manager ON CAST(manager.id AS CHAR) COLLATE utf8mb4_general_ci = l.manager_id
         LEFT JOIN crm_employee reviewer ON CAST(reviewer.id AS CHAR) COLLATE utf8mb4_general_ci = l.reviewed_by
         ${where}
-        ORDER BY l.applied_at DESC
+        ORDER BY (l.status = 'Pending') DESC, l.applied_at DESC
         LIMIT :limit
       `,
       { replacements, type: QueryTypes.SELECT }
@@ -2668,11 +2651,12 @@ export class HRService {
   static async getLeaveBalances(employeeId?: string, year = currentYear()) {
     await this.ensureLeaveManagementTables();
 
+    const policy = await getLeavePolicy();
     if (!employeeId) {
-      return leaveEntitlements.map((entitlement) => ({
+      return policy.map((entitlement) => ({
         balance_id: '',
         employee_id: '',
-        leave_type: entitlement.type,
+        leave_type: entitlement.name,
         year,
         entitlement_days: entitlement.entitlementDays,
         used_days: 0,
@@ -2684,9 +2668,9 @@ export class HRService {
     // Each type targets its own (employee_id, leave_type, year) row (see the UNIQUE KEY
     // below) - no shared row across iterations, so these are safe to run concurrently
     // instead of one at a time.
-    await Promise.all(leaveEntitlements.map((entitlement) => this.syncLeaveBalance(employeeId, entitlement.type, year)));
+    await Promise.all(policy.map((entitlement) => this.syncLeaveBalance(employeeId, entitlement.name, year)));
 
-    return sequelize.query(
+    const rows = await sequelize.query<{ leave_type: string }>(
       `
         SELECT
           balance_id,
@@ -2699,15 +2683,17 @@ export class HRService {
           remaining_days
         FROM crm_hr_leave_balances
         WHERE employee_id = :employeeId AND year = :year
-        ORDER BY FIELD(leave_type, 'Annual Leave', 'Sick Leave', 'Emergency Leave', 'Maternity Leave', 'Paternity Leave', 'Hajj Leave', 'Bereavement Leave', 'Unpaid Leave', 'Compensatory Leave', 'Early Leave')
       `,
       { replacements: { employeeId, year }, type: QueryTypes.SELECT }
     );
+    // Offered types only, in the policy's order.
+    const order = new Map(policy.map((p, index) => [p.name, index]));
+    return rows.filter((r) => order.has(r.leave_type)).sort((a, b) => order.get(a.leave_type)! - order.get(b.leave_type)!);
   }
 
   static async syncLeaveBalance(employeeId: string, leaveType: HRLeaveType, year = currentYear()) {
     await this.ensureLeaveManagementTables();
-    const entitlement = leaveEntitlements.find((item) => item.type === leaveType);
+    const entitlement = (await getLeavePolicy({ includeInactive: true })).find((item) => item.name === leaveType);
     let entitlementDays = entitlement?.entitlementDays || 0;
 
     // Compensatory Leave has no fixed yearly entitlement in leaveEntitlements
@@ -2811,9 +2797,24 @@ export class HRService {
     return time;
   }
 
+  private static async assertNoOverlap(employeeId: string, startDate: string, endDate: string, ignoreLeaveId: string | null) {
+    const [clash] = await sequelize.query<{ leave_type: string; start_date: string; end_date: string; status: string }>(
+      `SELECT leave_type, status, DATE_FORMAT(start_date, '%d/%m/%Y') AS start_date, DATE_FORMAT(end_date, '%d/%m/%Y') AS end_date
+       FROM crm_hr_leave_requests
+       WHERE employee_id = :employeeId AND status IN ('Pending', 'Approved')
+         AND start_date <= :endDate AND end_date >= :startDate
+         AND leave_id <> :ignore
+       LIMIT 1`,
+      { replacements: { employeeId, startDate, endDate, ignore: ignoreLeaveId || '' }, type: QueryTypes.SELECT }
+    );
+    if (clash) {
+      throw new Error(`These dates overlap a ${clash.status.toLowerCase()} ${clash.leave_type} request (${clash.start_date} - ${clash.end_date}).`);
+    }
+  }
+
   static async applyLeave(input: HRLeaveInput) {
     await this.ensureLeaveManagementTables();
-    if (!leaveTypeNames.includes(input.leave_type)) {
+    if (!(await getActiveLeaveTypeNames()).includes(input.leave_type)) {
       throw new Error('Invalid leave type');
     }
 
@@ -2841,9 +2842,11 @@ export class HRService {
       throw new Error('This leave request was already submitted a moment ago - check My Leave Applications before resubmitting.');
     }
 
+    if (input.end_date < input.start_date) throw new Error('End date must be on or after the start date');
+    await this.assertNoOverlap(input.employee_id, input.start_date, input.end_date, null);
     const daysRequested = await this.calculateWorkingDays(input.start_date, input.end_date, input.employee_id);
     if (!daysRequested) {
-      throw new Error('end_date must be on or after start_date');
+      throw new Error('The selected dates are all weekly off days or holidays');
     }
 
     if (input.leave_type === 'Hajj Leave') {
@@ -2909,9 +2912,9 @@ export class HRService {
       { replacements: { employeeId: String(input.employee_id) }, type: QueryTypes.SELECT }
     ).catch(() => [] as Array<{ id: number }>);
     await this.notifyLeaveUsers({
-      userIds: [managerId, ...teamLeaders.map((t) => t.id)],
+      userIds: Array.from(new Set([managerId, recipients.hr?.id, ...teamLeaders.map((t) => t.id)].filter(Boolean).map(String))),
       link: '/admin/hr/leave-management',
-      title: 'Leave request pending manager review',
+      title: 'Leave request waiting for approval',
       message: `${recipients.employee?.name || `Employee ${input.employee_id}`} applied for ${input.leave_type} ${earlyLeaveTime ? `on ${input.start_date}, left at ${formatEarlyLeaveTime(earlyLeaveTime)}` : `from ${input.start_date} to ${input.end_date}`}.`,
       priority: medicalCertificateRequired ? 'high' : 'medium',
     });
@@ -2941,7 +2944,7 @@ export class HRService {
       status: HRLeaveStatus;
       early_leave_time: string | null;
     }>(
-      `SELECT employee_id, leave_type, start_date, end_date, status, early_leave_time FROM crm_hr_leave_requests WHERE leave_id = :leaveId LIMIT 1`,
+      `SELECT employee_id, leave_type, DATE_FORMAT(start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(end_date, '%Y-%m-%d') AS end_date, status, early_leave_time FROM crm_hr_leave_requests WHERE leave_id = :leaveId LIMIT 1`,
       { replacements: { leaveId: input.leave_id }, type: QueryTypes.SELECT }
     );
 
@@ -2957,15 +2960,18 @@ export class HRService {
     const startDate = input.start_date || existing.start_date;
     const endDate = input.end_date || existing.end_date;
 
-    if (!leaveTypeNames.includes(leaveType)) {
+    // Editing a request may keep a type that has since been disabled.
+    if (leaveType !== existing.leave_type && !(await getActiveLeaveTypeNames()).includes(leaveType)) {
       throw new Error('Invalid leave type');
     }
 
     const earlyLeaveTime = this.resolveEarlyLeaveTime(leaveType, startDate, endDate, input.early_leave_time || existing.early_leave_time);
 
+    if (endDate < startDate) throw new Error('End date must be on or after the start date');
+    await this.assertNoOverlap(input.employee_id, startDate, endDate, input.leave_id);
     const daysRequested = await this.calculateWorkingDays(startDate, endDate, input.employee_id);
     if (!daysRequested) {
-      throw new Error('end_date must be on or after start_date');
+      throw new Error('The selected dates are all weekly off days or holidays');
     }
 
     const medicalCertificateRequired = leaveType === 'Sick Leave' && daysRequested > 3;
@@ -3011,137 +3017,116 @@ export class HRService {
     return { leave_id: input.leave_id, days_requested: daysRequested, medical_certificate_required: medicalCertificateRequired };
   }
 
-  static async reviewLeaveByManager(input: HRLeaveManagerReviewInput) {
-    await this.ensureLeaveManagementTables();
-    const [leave] = await sequelize.query<{
-      employee_id: string;
-      manager_id?: string | null;
-      leave_type: HRLeaveType;
-      start_date: string;
-      end_date: string;
-    }>(
-      `
-        SELECT employee_id, manager_id, leave_type, start_date, end_date
-        FROM crm_hr_leave_requests
-        WHERE leave_id = :leaveId
-        LIMIT 1
-      `,
-      { replacements: { leaveId: input.leave_id }, type: QueryTypes.SELECT }
+  // Locks the request so two reviewers can't both decide it.
+  private static async lockLeave(leaveId: string, transaction: Transaction) {
+    const [leave] = await sequelize.query<LeaveRow>(
+      `SELECT l.employee_id, l.manager_id, l.leave_type, l.status, e.branch,
+              DATE_FORMAT(l.start_date, '%Y-%m-%d') AS start_date, DATE_FORMAT(l.end_date, '%Y-%m-%d') AS end_date,
+              l.early_leave_time, e.name AS employee_name
+       FROM crm_hr_leave_requests l
+       LEFT JOIN crm_employee e ON CAST(e.id AS CHAR) COLLATE utf8mb4_general_ci = l.employee_id
+       WHERE l.leave_id = :leaveId LIMIT 1 FOR UPDATE`,
+      { replacements: { leaveId }, type: QueryTypes.SELECT, transaction }
     );
-
-    if (!leave) throw new Error('Leave request not found');
-
-    const managerId = input.manager_id || leave.manager_id || null;
-    await sequelize.query(
-      `
-        UPDATE crm_hr_leave_requests
-        SET
-          manager_id = COALESCE(:managerId, manager_id),
-          manager_status = :managerStatus,
-          manager_reviewed_at = CURRENT_TIMESTAMP,
-          manager_comment = :managerComment,
-          workflow_status = 'HR Confirmation'
-        WHERE leave_id = :leaveId
-      `,
-      {
-        replacements: {
-          leaveId: input.leave_id,
-          managerId,
-          managerStatus: input.manager_status,
-          managerComment: input.manager_comment || null,
-        },
-      }
-    );
-
-    const recipients = await this.getLeaveWorkflowRecipients(leave.employee_id, managerId);
-    await this.notifyLeaveUsers({
-      userIds: [recipients.hr?.id],
-      title: 'Leave request pending HR confirmation',
-      message: `${recipients.manager?.name || 'Manager'} ${input.manager_status.toLowerCase()} ${leave.leave_type} for ${recipients.employee?.name || `Employee ${leave.employee_id}`}.`,
-      priority: input.manager_status === 'Rejected' ? 'high' : 'medium',
-    });
-
-    return { leave_id: input.leave_id, manager_status: input.manager_status, workflow_status: 'HR Confirmation' };
+    return leave || null;
   }
 
-  static async reviewLeave(input: HRLeaveReviewInput) {
+  /** Approve or reject: one decision by an authorised reviewer is final. */
+  static async decideLeave(input: { leaveId: string; decision: 'Approved' | 'Rejected'; reviewer: User; comment?: string | null }) {
     await this.ensureLeaveManagementTables();
-    const [leave] = await sequelize.query<{
-      employee_id: string;
-      manager_id?: string | null;
-      leave_type: HRLeaveType;
-      start_date: string;
-      end_date: string;
-      manager_status: HRManagerLeaveStatus;
-      early_leave_time: string | null;
-    }>(
-      `
-        SELECT employee_id, manager_id, leave_type, start_date, end_date, manager_status, early_leave_time
-        FROM crm_hr_leave_requests
-        WHERE leave_id = :leaveId
-        LIMIT 1
-      `,
-      { replacements: { leaveId: input.leave_id }, type: QueryTypes.SELECT }
-    );
+    const reviewerId = String(input.reviewer.id);
+    const comment = input.comment?.trim() || null;
+    if (input.decision === 'Rejected' && !comment) throw new LeaveError('Give a reason for rejecting this leave.', 422);
 
-    if (!leave) throw new Error('Leave request not found');
+    const leave = await sequelize.transaction(async (transaction) => {
+      const row = await this.lockLeave(input.leaveId, transaction);
+      if (!row) throw new LeaveError('Leave request not found', 404);
+      const blocker = leaveDecisionBlocker(input.reviewer, row);
+      if (blocker) throw new LeaveError(blocker, row.status === 'Pending' ? 403 : 409);
+      await sequelize.query(
+        `UPDATE crm_hr_leave_requests
+         SET status = :decision, workflow_status = 'Completed',
+             manager_status = :decision, manager_reviewed_at = CURRENT_TIMESTAMP,
+             hr_status = 'Confirmed', reviewed_by = :reviewerId, reviewed_at = CURRENT_TIMESTAMP, review_notes = :comment
+         WHERE leave_id = :leaveId`,
+        { replacements: { decision: input.decision, reviewerId, comment, leaveId: input.leaveId }, transaction }
+      );
+      return row;
+    });
 
-    const workflowStatus: HRLeaveWorkflowStatus = input.status === 'Cancelled' ? 'Cancelled' : 'Completed';
-    const hrStatus = leave.manager_status === 'Rejected' && input.status === 'Approved' ? 'Overridden' : 'Confirmed';
-
-    await sequelize.query(
-      `
-        UPDATE crm_hr_leave_requests
-        SET
-          status = :status,
-          workflow_status = :workflowStatus,
-          hr_status = :hrStatus,
-          reviewed_by = :reviewedBy,
-          reviewed_at = CURRENT_TIMESTAMP,
-          review_notes = :reviewNotes
-        WHERE leave_id = :leaveId
-      `,
-      {
-        replacements: {
-          leaveId: input.leave_id,
-          status: input.status,
-          workflowStatus,
-          hrStatus,
-          reviewedBy: input.reviewed_by || null,
-          reviewNotes: input.review_notes || null,
-        },
-      }
-    );
-
-    await this.syncLeaveBalance(leave.employee_id, leave.leave_type, new Date(leave.start_date).getFullYear());
-    if (input.status === 'Approved') {
+    await this.syncLeaveBalance(leave.employee_id, leave.leave_type, Number(leave.start_date.slice(0, 4)));
+    if (input.decision === 'Approved') {
       await this.markAttendanceForApprovedLeave({
-        leaveId: input.leave_id,
+        leaveId: input.leaveId,
         employeeId: leave.employee_id,
         startDate: leave.start_date,
         endDate: leave.end_date,
-        approvedBy: input.reviewed_by || null,
+        approvedBy: reviewerId,
         leaveType: leave.leave_type,
         earlyLeaveTime: leave.early_leave_time,
       });
     }
 
-    const recipients = await this.getLeaveWorkflowRecipients(leave.employee_id, leave.manager_id);
+    const who = input.reviewer.name || input.reviewer.roleName || 'a reviewer';
+    const result = input.decision.toLowerCase();
     await this.notifyLeaveUsers({
       userIds: [leave.employee_id],
       link: '/admin/my-leave',
-      title: `Leave request ${input.status.toLowerCase()}`,
-      message: `Your ${leave.leave_type} request from ${leave.start_date} to ${leave.end_date} was ${input.status.toLowerCase()} by HR.${hrStatus === 'Overridden' ? ' HR overrode the manager decision.' : ''}`,
-      priority: input.status === 'Approved' ? 'medium' : 'high',
+      title: `Leave request ${result}`,
+      message: `Your ${leave.leave_type} request from ${leave.start_date} to ${leave.end_date} was ${result} by ${who}.${comment ? ` Note: ${comment}` : ''}`,
+      priority: input.decision === 'Approved' ? 'medium' : 'high',
     });
+    const recipients = await this.getLeaveWorkflowRecipients(leave.employee_id, leave.manager_id);
     await this.notifyLeaveUsers({
-      userIds: [leave.manager_id, recipients.hr?.id],
-      title: `Leave workflow ${input.status.toLowerCase()}`,
-      message: `${recipients.employee?.name || `Employee ${leave.employee_id}`} leave request is now ${input.status.toLowerCase()} by HR.`,
+      userIds: [recipients.hr?.id, leave.manager_id].filter((id) => String(id || '') !== reviewerId),
+      link: '/admin/hr/leave-management',
+      title: `Leave request ${result}`,
+      message: `${leave.employee_name || `Employee ${leave.employee_id}`}: ${leave.leave_type} was ${result} by ${who}.`,
       priority: 'medium',
     });
 
-    return { leave_id: input.leave_id, status: input.status };
+    return { leave_id: input.leaveId, status: input.decision, employee_id: leave.employee_id };
+  }
+
+  /** Withdraw a pending request, or undo an approved one (clearing its attendance entries). */
+  static async cancelLeave(input: { leaveId: string; actor: User; comment?: string | null }) {
+    await this.ensureLeaveManagementTables();
+    await this.ensureAttendanceRecordTable();
+    const leave = await sequelize.transaction(async (transaction) => {
+      const row = await this.lockLeave(input.leaveId, transaction);
+      if (!row) throw new LeaveError('Leave request not found', 404);
+      if (!canCancelLeave(input.actor, row)) throw new LeaveError('You cannot cancel this leave request.', 403);
+      await sequelize.query(
+        `UPDATE crm_hr_leave_requests
+         SET status = 'Cancelled', workflow_status = 'Cancelled', reviewed_by = :actorId,
+             reviewed_at = CURRENT_TIMESTAMP, review_notes = :comment
+         WHERE leave_id = :leaveId`,
+        { replacements: { actorId: String(input.actor.id), comment: input.comment?.trim() || null, leaveId: input.leaveId }, transaction }
+      );
+      if (row.status === 'Approved') await this.clearLeaveAttendance(input.leaveId, row.employee_id, transaction);
+      return row;
+    });
+    await this.syncLeaveBalance(leave.employee_id, leave.leave_type, Number(leave.start_date.slice(0, 4)));
+    if (String(input.actor.id) !== String(leave.employee_id)) {
+      await this.notifyLeaveUsers({
+        userIds: [leave.employee_id],
+        link: '/admin/my-leave',
+        title: 'Leave request cancelled',
+        message: `Your ${leave.leave_type} request from ${leave.start_date} to ${leave.end_date} was cancelled by ${input.actor.name || 'HR'}.`,
+        priority: 'high',
+      });
+    }
+    return { leave_id: input.leaveId, status: 'Cancelled' as const };
+  }
+
+  // Removes the "Leave" days an approval created. Early Leave only added a note
+  // to a worked day, so that record stays.
+  private static async clearLeaveAttendance(leaveId: string, employeeId: string, transaction?: Transaction) {
+    await sequelize.query(
+      `DELETE FROM crm_hr_attendance_records
+       WHERE employee_id = :employeeId AND status = 'Leave' AND notes LIKE :marker`,
+      { replacements: { employeeId, marker: `%leave request ${leaveId}%` }, transaction }
+    );
   }
 
   private static async markAttendanceForApprovedLeave(input: {
@@ -3173,7 +3158,7 @@ export class HRService {
       );
       return;
     }
-    for (const date of eachDate(input.startDate, input.endDate)) {
+    for (const date of await this.getWorkingDates(input.startDate, input.endDate, input.employeeId)) {
       const [existing] = await sequelize.query<{ attendance_id: string }>(
         `
           SELECT attendance_id

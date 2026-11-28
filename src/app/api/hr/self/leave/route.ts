@@ -83,6 +83,11 @@ export async function PATCH(request: NextRequest) {
     const leaveId = body.leave_id ? String(body.leave_id).trim() : '';
     if (!leaveId) return NextResponse.json({ error: 'leave_id is required' }, { status: 400 });
 
+    // Withdraw a request that hasn't been decided yet.
+    if (body.action === 'cancel') {
+      return NextResponse.json(await HRService.cancelLeave({ leaveId, actor: auth }));
+    }
+
     const requestedEmployeeId = body.employee_id ? String(body.employee_id).trim() : '';
     const employeeId = requestedEmployeeId && hasHrLeaveAccess(auth) ? requestedEmployeeId : String(auth.id);
 

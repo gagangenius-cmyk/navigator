@@ -19,6 +19,7 @@ import {
   Ban,
 } from 'lucide-react';
 import { formatEarlyLeaveTime } from '@/lib/earlyLeave';
+import LeaveDecisionDialog, { type LeaveDecision, type LeaveDecisionTarget } from '@/components/hr/LeaveDecisionDialog';
 
 interface LeaveRequest {
   leave_id: string;
@@ -45,9 +46,11 @@ interface LeaveRequest {
   reviewed_by_name: string | null;
   reviewed_at: string | null;
   review_notes: string | null;
+  can_decide?: boolean;
+  can_cancel?: boolean;
 }
 
-const LEAVE_TYPES = ['Annual Leave', 'Sick Leave', 'Emergency Leave', 'Maternity Leave', 'Paternity Leave', 'Hajj Leave', 'Bereavement Leave', 'Unpaid Leave', 'Compensatory Leave', 'Early Leave'];
+
 
 const OpsLeaveList: React.FC = () => {
   const [requests, setRequests] = useState<LeaveRequest[]>([]);
@@ -56,7 +59,11 @@ const OpsLeaveList: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [selectedLeaveType, setSelectedLeaveType] = useState('all');
-  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [target, setTarget] = useState<LeaveDecisionTarget | null>(null);
+  const [leaveTypes, setLeaveTypes] = useState<string[]>([]);
+  useEffect(() => {
+    fetch('/api/hr/leave-types').then((r) => (r.ok ? r.json() : null)).then((d) => setLeaveTypes(d?.leaveTypes || [])).catch(() => {});
+  }, []);
 
   const fetchRequests = useCallback(async () => {
     setLoading(true);
@@ -78,24 +85,12 @@ const OpsLeaveList: React.FC = () => {
 
   useEffect(() => { fetchRequests(); }, [fetchRequests]);
 
-  const handleReview = async (leaveId: string, status: 'Approved' | 'Rejected') => {
-    setActionBusy(leaveId);
-    try {
-      const res = await fetch('/api/admin/hr/leave', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ leave_id: leaveId, status }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to update leave request');
-      window.toast?.success(`Leave request ${status.toLowerCase()}.`);
-      fetchRequests();
-    } catch (err) {
-      window.toast?.error(err instanceof Error ? err.message : 'Failed to update leave request');
-    } finally {
-      setActionBusy(null);
-    }
-  };
+  const openDecision = (req: (typeof requests)[number], decision: LeaveDecision) => setTarget({
+    leaveId: req.leave_id,
+    decision,
+    employee: req.employee_name || `Employee ${req.employee_id}`,
+    summary: `${req.leave_type}, ${req.days_requested} day(s)`,
+  });
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -138,7 +133,7 @@ const OpsLeaveList: React.FC = () => {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Leave Requests</h1>
-          <p className="text-gray-600 mt-2">Employee leave applications and their manager/HR approval status</p>
+          <p className="text-gray-600 mt-2">Employee leave applications. One approval or rejection is final.</p>
         </div>
         <Button variant="outline" onClick={fetchRequests} className="flex items-center">
           <Clock className="h-4 w-4 mr-2" />
@@ -208,7 +203,7 @@ const OpsLeaveList: React.FC = () => {
                 <SelectTrigger className="w-48"><SelectValue placeholder="Leave Type" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Leave Types</SelectItem>
-                  {LEAVE_TYPES.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
+                  {leaveTypes.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
                 </SelectContent>
               </Select>
               <Button variant="outline" className="flex items-center">
@@ -256,14 +251,11 @@ const OpsLeaveList: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                <div>
-                  <p className="text-sm text-gray-500 mb-2">Manager Approval</p>
-                  {getStatusBadge(req.manager_status)}
-                  {req.manager_comment && <p className="text-xs text-gray-500 mt-1">{req.manager_comment}</p>}
-                </div>
-                <div>
-                  <p className="text-sm text-gray-500 mb-2">HR Status</p>
-                  {getStatusBadge(req.hr_status)}
+                <div className="md:col-span-2">
+                  <p className="text-sm text-gray-500 mb-2">Decision</p>
+                  <p className="text-sm font-medium">
+                    {req.status === 'Pending' ? 'Waiting for approval' : `${req.status}${req.reviewed_by_name ? ` by ${req.reviewed_by_name}` : ''}`}
+                  </p>
                   {req.review_notes && <p className="text-xs text-gray-500 mt-1">{req.review_notes}</p>}
                 </div>
                 <div>
@@ -278,30 +270,31 @@ const OpsLeaveList: React.FC = () => {
                 </div>
               </div>
 
-              {req.status === 'Pending' && (
+              {(req.can_decide || req.can_cancel) && (
                 <div className="flex justify-end gap-2 pt-4 border-t">
-                  <Button
-                    size="sm" variant="outline"
-                    disabled={actionBusy === req.leave_id}
-                    onClick={() => handleReview(req.leave_id, 'Rejected')}
-                    className="flex items-center text-red-700 border-red-200 hover:bg-red-50"
-                  >
-                    <Ban className="h-4 w-4 mr-2" /> Reject
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={actionBusy === req.leave_id}
-                    onClick={() => handleReview(req.leave_id, 'Approved')}
-                    className="bg-blue-600 hover:bg-blue-700 flex items-center"
-                  >
-                    <CheckCircle className="h-4 w-4 mr-2" /> Approve
-                  </Button>
+                  {req.can_decide && (
+                    <>
+                      <Button size="sm" variant="outline" onClick={() => openDecision(req, 'Rejected')} className="flex items-center text-red-700 border-red-200 hover:bg-red-50">
+                        <Ban className="h-4 w-4 mr-2" /> Reject
+                      </Button>
+                      <Button size="sm" onClick={() => openDecision(req, 'Approved')} className="bg-blue-600 hover:bg-blue-700 flex items-center">
+                        <CheckCircle className="h-4 w-4 mr-2" /> Approve
+                      </Button>
+                    </>
+                  )}
+                  {req.can_cancel && (
+                    <Button size="sm" variant="outline" onClick={() => openDecision(req, 'Cancelled')}>Cancel leave</Button>
+                  )}
                 </div>
               )}
             </CardContent>
           </Card>
         ))}
       </div>
+
+      {target && (
+        <LeaveDecisionDialog target={target} onClose={() => setTarget(null)} onDone={async () => { setTarget(null); await fetchRequests(); }} />
+      )}
 
       {filteredRequests.length === 0 && (
         <Card>

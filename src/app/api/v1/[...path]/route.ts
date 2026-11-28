@@ -2,6 +2,7 @@ import { dubaiToday } from '@/lib/dubaiDate';
 import { NextRequest, NextResponse } from 'next/server';
 import { QueryTypes } from 'sequelize';
 import { verifyToken, type User } from '@/lib/auth';
+import { LeaveError } from '@/lib/leaveError';
 import { isCeo } from '@/lib/roleChecks';
 import { sequelize } from '@/lib/sequelize';
 import { HRService } from '@/services/hr-service';
@@ -11,7 +12,7 @@ import { UAEComplianceService } from '@/services/uae-compliance-service';
 import { ImplementationRoadmapService } from '@/services/implementation-roadmap-service';
 
 type RouteContext = { params: Promise<{ path?: string[] }> };
-type HRLeaveType = 'Annual Leave' | 'Sick Leave' | 'Maternity Leave' | 'Paternity Leave' | 'Hajj Leave' | 'Bereavement Leave' | 'Unpaid Leave' | 'Compensatory Leave';
+type HRLeaveType = string;
 type HRLetterType = 'relieving' | 'experience';
 type HandlerContext = {
   request: NextRequest;
@@ -520,9 +521,12 @@ async function handlePut({ request, user, path }: HandlerContext) {
 
   if (path[0] === 'hr' && path[1] === 'leaves' && path[2] && (path[3] === 'approve' || path[3] === 'reject')) {
     requirePermission(user, ['hr.update', 'hr.team.attendance_leave']);
-    const updated = path[3] === 'approve'
-      ? await HRService.reviewLeave({ leave_id: path[2], status: 'Approved', reviewed_by: readString(body, 'reviewed_by') || String(user.id), review_notes: readString(body, 'comment') || null })
-      : await HRService.reviewLeave({ leave_id: path[2], status: 'Rejected', reviewed_by: readString(body, 'reviewed_by') || String(user.id), review_notes: readString(body, 'comment') || null });
+    const updated = await HRService.decideLeave({
+      leaveId: path[2],
+      decision: path[3] === 'approve' ? 'Approved' : 'Rejected',
+      reviewer: user,
+      comment: readString(body, 'comment') || null,
+    });
     return ok(updated);
   }
 
@@ -604,6 +608,7 @@ async function dispatch(request: NextRequest, context: RouteContext) {
     return methodNotAllowed();
   } catch (error) {
     if (error instanceof Error && error.message === 'FORBIDDEN') return forbidden();
+    if (error instanceof LeaveError) return ok({ error: error.message }, { status: error.status });
     const message = error instanceof Error ? error.message : 'API v1 request failed';
     console.error('API v1 request failed:', error);
     return ok({ error: message }, { status: 500 });

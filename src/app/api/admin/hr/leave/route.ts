@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { QueryTypes } from 'sequelize';
 import { HRService, type HRLeaveType } from '@/services/hr-service';
-import { sequelize } from '@/lib/sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
 import { getActiveLeaveTypeNames } from '@/lib/leaveTypes';
-import { isBranchManagerOrCeo, isCeo, canViewCompanyWideWork } from '@/lib/roleChecks';
+import { isBranchManagerOrCeo, canViewCompanyWideWork } from '@/lib/roleChecks';
 import { hasAnyHrPermission, isOwnEmployeeId } from '@/lib/hrAccess';
+import { canCancelLeave, leaveDecisionBlocker, type LeaveSubject } from '@/lib/leaveAccess';
+import { LeaveError } from '@/lib/leaveError';
+import { logAudit } from '@/lib/auditLog';
 
 const reviewStatuses = ['Approved', 'Rejected', 'Cancelled'] as const;
 
@@ -43,10 +44,17 @@ export async function GET(request: NextRequest) {
     });
     const balances = await HRService.getLeaveBalances(employeeId, year);
 
+    // Each row says what this user may do with it, so screens don't repeat the rules.
+    const actionable = (requests as Array<LeaveSubject & Record<string, unknown>>).map((row) => ({
+      ...row,
+      can_decide: leaveDecisionBlocker(auth, row) === null,
+      can_cancel: canCancelLeave(auth, row),
+    }));
+
     return NextResponse.json({
-      requests,
+      requests: actionable,
       balances,
-      entitlements: HRService.getLeaveEntitlements(),
+      entitlements: await HRService.getLeaveEntitlements(),
       legalBasis: 'UAE Labour Law leave entitlement tracking',
     });
   } catch (error) {
@@ -94,75 +102,39 @@ export async function POST(request: NextRequest) {
   }
 }
 
+// Approve / reject (one decision is final) or cancel. The reviewer is always the
+// signed-in user; who may decide is enforced in HRService via lib/leaveAccess.
 export async function PUT(request: NextRequest) {
   const auth = requireAuth(request);
   if (isAuthError(auth)) return auth;
-  // Team Leaders / Area Managers may review leave even if their role row lacks
-  // hr.team.attendance_leave.
-  if (!hasAnyHrPermission(auth, ['hr.update', 'hr.team.attendance_leave']) && !canViewCompanyWideWork(auth)) {
-    return NextResponse.json({ error: 'You do not have permission to perform this action' }, { status: 403 });
-  }
   try {
     const body = await request.json() as Record<string, unknown>;
     const leaveId = readString(body, 'leave_id');
-    const stage = readString(body, 'stage') || 'hr';
+    // `manager_status` is what older screens send; both mean the final decision.
+    const decision = body.status ?? body.manager_status;
+    const comment = readString(body, 'review_notes') || readString(body, 'manager_comment') || null;
 
     if (!leaveId) return NextResponse.json({ error: 'leave_id is required' }, { status: 400 });
+    if (!isReviewStatus(decision)) return NextResponse.json({ error: 'status must be Approved, Rejected, or Cancelled' }, { status: 400 });
 
-    // A leave request can never be approved/rejected by the same employee it
-    // was filed for, regardless of what manager_id/reviewed_by the client
-    // sends — otherwise someone with both hr.self (file leave) and
-    // hr.team.attendance_leave (approve leave) could rubber-stamp their own request.
-    const [leaveRow] = await sequelize.query<{ employee_id: string; branch: number | null }>(
-      `SELECT r.employee_id, e.branch
-       FROM crm_hr_leave_requests r
-       LEFT JOIN crm_employee e ON e.id = r.employee_id
-       WHERE r.leave_id = :leaveId LIMIT 1`,
-      { replacements: { leaveId }, type: QueryTypes.SELECT }
-    );
-    if (leaveRow && String(leaveRow.employee_id) === String(auth.id)) {
-      return NextResponse.json({ error: 'You cannot approve or reject your own leave request' }, { status: 403 });
-    }
+    const updated = decision === 'Cancelled'
+      ? await HRService.cancelLeave({ leaveId, actor: auth, comment })
+      : await HRService.decideLeave({ leaveId, decision, reviewer: auth, comment });
 
-    if (stage === 'manager') {
-      const managerStatus = body.manager_status;
-      if (managerStatus !== 'Approved' && managerStatus !== 'Rejected') {
-        return NextResponse.json({ error: 'manager_status must be Approved or Rejected' }, { status: 400 });
-      }
-
-      // Branch Manager may only approve leave for staff in their own branch;
-      // CEO is unrestricted. hr.team.attendance_leave is specifically the
-      // permission BM holds for this "auto-assigned manager" review stage.
-      if (isBranchManagerOrCeo(auth) && !isCeo(auth)) {
-        if (leaveRow && leaveRow.branch !== null && Number(leaveRow.branch) !== Number(auth.branch || 0)) {
-          return NextResponse.json({ error: 'You can only approve or reject leave for staff in your own branch' }, { status: 403 });
-        }
-      }
-
-      const updated = await HRService.reviewLeaveByManager({
-        leave_id: leaveId,
-        manager_status: managerStatus,
-        manager_id: readString(body, 'manager_id') || null,
-        manager_comment: readString(body, 'manager_comment') || null,
-      });
-
-      return NextResponse.json(updated);
-    }
-
-    if (!isReviewStatus(body.status)) return NextResponse.json({ error: 'status must be Approved, Rejected, or Cancelled' }, { status: 400 });
-
-    const updated = await HRService.reviewLeave({
-      leave_id: leaveId,
-      status: body.status,
-      reviewed_by: readString(body, 'reviewed_by') || null,
-      review_notes: readString(body, 'review_notes') || null,
+    await logAudit({
+      entityType: 'leave_request',
+      entityId: leaveId,
+      action: `leave_${decision.toLowerCase()}`,
+      summary: `Leave request ${decision.toLowerCase()} by ${auth.name || auth.id}`,
+      actorId: auth.id,
+      actorRole: auth.roleName || auth.type || null,
+      after: { status: decision, comment },
     });
-
     return NextResponse.json(updated);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to review HR leave';
+    if (error instanceof LeaveError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error('Failed to review HR leave:', error);
-    return NextResponse.json({ error: message }, { status: 400 });
+    return NextResponse.json({ error: 'Failed to update the leave request' }, { status: 500 });
   }
 }
 
