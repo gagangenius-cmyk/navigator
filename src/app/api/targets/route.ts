@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
 import { createTarget, listTargetsWithProgress, listPeople, TargetError } from '@/lib/salesTargets';
-import { assignableOwners, validateTargetValues, type TargetScope } from '@/lib/targetPolicy';
+import { assignableOwners, type TargetScope } from '@/lib/targetPolicy';
+import { readTargetInput } from '@/lib/targetDates';
 
 // No permission key here on purpose: who may see or set what depends on the
 // reporting line (src/lib/targetPolicy.ts), and every signed-in user may see their own.
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest) {
     if (scope !== 'team' && scope !== 'individual') {
       return NextResponse.json({ error: 'Choose a team target or a counselor target' }, { status: 400 });
     }
-    const checked = validateTargetValues(body);
+    const checked = await readTargetInput(body);
     if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 });
 
     const ownerId = Number(body.ownerId);

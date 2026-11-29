@@ -43,3 +43,19 @@ CEO and Director of Sales authority follows `isCeoOrDirectorOfSales`, as elsewhe
 
 Meetings / appointment-count targets, quarterly roll-over, multi-currency conversion (all branches
 bill in AED today), approval workflow for target changes, mobile app screen.
+
+## Sales period (added 2026-11-30)
+
+- The sales month starts on day 7 and ends on day 6 of the next month. It is named by the month it starts in.
+- Only the CEO changes it (Targets page): one month's end date, or the default start day (1-28).
+- Only start dates are stored (`crm_sales_period_rules`, `crm_sales_period_overrides`, history table), so
+  periods cannot overlap or leave a gap. Periods that have ended are locked.
+- Targets set on a period keep its key and move with it; custom-date targets stay as typed.
+- Sales only: HR payroll, instalment dues and P&L stay on calendar months.
+- Used by: targets, Lead Performance, Sales Performance, dashboard picker and trend, collections
+  "received", and the "month" option of Analytics, Branch Performance and the Finance report.
+
+## One definition everywhere
+
+- Converted lead: `src/lib/leadConversion.ts` (signed status, won opportunity, or money received).
+- Money received: `src/lib/collections.ts`.

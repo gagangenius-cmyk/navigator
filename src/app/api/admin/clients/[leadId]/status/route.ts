@@ -20,6 +20,10 @@ export async function GET(request: NextRequest, { params }: Context) {
     const log = await ClientPortalService.listStatusLog(leadId);
     return NextResponse.json({ log });
   } catch (error) {
+    // Not a server fault: this lead has no approved client portal.
+    if (error instanceof Error && error.message.startsWith('Verification is no longer approved')) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     console.error('Failed to load status log:', error);
     return NextResponse.json({ error: 'Failed to load status log' }, { status: 500 });
   }

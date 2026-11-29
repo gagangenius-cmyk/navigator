@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { QueryTypes } from 'sequelize';
 import { sequelize, connectDB } from '@/lib/sequelize';
-import { verifyToken } from '@/lib/auth';
+import { requireAuth, isAuthError } from '@/lib/apiAuth';
 
 let dbReady = false;
 async function ensureDB() {
@@ -9,12 +9,8 @@ async function ensureDB() {
 }
 
 export async function GET(request: NextRequest) {
-  const token =
-    request.cookies.get('auth-token')?.value ||
-    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
-  if (!token || !verifyToken(token)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const auth = requireAuth(request, ['admin.access', 'marketing.manage']);
+  if (isAuthError(auth)) return auth;
 
   await ensureDB();
 

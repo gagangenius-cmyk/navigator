@@ -1034,7 +1034,7 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
     setShowViewModal(false);
     setLeadActionType(actionType);
     setLeadActionForm({
-      date: now.toISOString().split('T')[0],
+      date: localToday(),
       time: currentTime,
       employeeId: String(lead.assignTo || lead.dmEmployeeByASSIGNTo?.id || ''),
       title: actionType === 'appointment'
@@ -1052,8 +1052,8 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
     setRemarkExtras({
       ...emptyRemarkExtras,
       newStatus: String(lead.status || ''),
-      fuDate: now.toISOString().split('T')[0],
-      apDate: now.toISOString().split('T')[0],
+      fuDate: localToday(),
+      apDate: localToday(),
       fuTime: currentTime,
       apTime: currentTime,
       apEmployee: String(lead.assignTo || lead.dmEmployeeByASSIGNTo?.id || ''),

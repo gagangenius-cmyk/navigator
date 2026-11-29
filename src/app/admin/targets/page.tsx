@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { History, Pencil, Plus, Target, Users, User, X, Ban } from 'lucide-react';
 import { dubaiToday } from '@/lib/dubaiDate';
+import SalesPeriodPanel from '@/components/targets/SalesPeriodPanel';
+import { useSalesPeriods } from '@/hooks/useSalesPeriods';
+import { quarterRange, shiftKey } from '@/lib/salesPeriodPolicy';
 import type { TargetPace, TargetScope } from '@/lib/targetPolicy';
 
 interface TargetRow {
@@ -21,6 +24,8 @@ interface TargetRow {
   pending: number;
   allocated: number | null;
   canModify: boolean;
+  periodFrom: string | null;
+  periodTo: string | null;
   pace: TargetPace;
   expected: number;
   daysLeft: number;
@@ -29,7 +34,7 @@ interface TargetRow {
 interface Person { id: number; name: string; roleName: string | null }
 interface HistoryRow { id: number; action: string; actorName: string; createdAt: string; beforeValues: unknown; afterValues: unknown }
 type Period = 'current' | 'upcoming' | 'past' | 'all';
-interface Form { id: number | null; scope: TargetScope; ownerId: string; startDate: string; endDate: string; amount: string; notes: string }
+interface Form { id: number | null; scope: TargetScope; ownerId: string; startDate: string; endDate: string; periodFrom: string | null; periodTo: string | null; amount: string; notes: string }
 
 const money = (value: number) => `AED ${Math.round(value).toLocaleString('en-US')}`;
 const day = (value: string) => new Date(`${value}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
@@ -42,17 +47,6 @@ const PACE: Record<TargetPace, { label: string; badge: string; bar: string }> = 
   upcoming: { label: 'Upcoming', badge: 'bg-gray-100 text-gray-700', bar: 'bg-gray-400' },
 };
 
-/** First and last day of the month (or quarter) `offset` months from today. */
-function presetRange(months: number, offset: number) {
-  const [year, month] = dubaiToday().split('-').map(Number);
-  const startMonth = (months === 3 ? Math.floor((month - 1) / 3) * 3 : month - 1) + offset;
-  const iso = (date: Date) => date.toISOString().slice(0, 10);
-  return {
-    startDate: iso(new Date(Date.UTC(year, startMonth, 1))),
-    endDate: iso(new Date(Date.UTC(year, startMonth + months, 0))),
-  };
-}
-
 async function api(url: string, init?: RequestInit) {
   const res = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json' } });
   const json = await res.json().catch(() => ({}));
@@ -61,6 +55,7 @@ async function api(url: string, init?: RequestInit) {
 }
 
 export default function TargetsPage() {
+  const sales = useSalesPeriods();
   const [targets, setTargets] = useState<TargetRow[]>([]);
   const [assignable, setAssignable] = useState<{ team: Person[]; individual: Person[] }>({ team: [], individual: [] });
   const [period, setPeriod] = useState<Period>('current');
@@ -100,13 +95,27 @@ export default function TargetsPage() {
   const total = (key: 'amount' | 'achieved' | 'pending') => headline.reduce((sum, t) => sum + t[key], 0);
   const canCreate = assignable.team.length > 0 || assignable.individual.length > 0;
 
+  /** Dates of the sales periods from..to, or null while they are loading. */
+  const periodRange = (from: string, to: string) => {
+    const first = sales.data?.periods.find((p) => p.key === from);
+    const last = sales.data?.periods.find((p) => p.key === to);
+    return first && last ? { periodFrom: from, periodTo: to, startDate: first.startDate, endDate: last.endDate } : null;
+  };
+  const currentKey = sales.data?.currentKey;
+  const presets = currentKey ? ([
+    ['This sales month', currentKey, currentKey],
+    ['Next sales month', shiftKey(currentKey, 1), shiftKey(currentKey, 1)],
+    ['This quarter', quarterRange(currentKey).from, quarterRange(currentKey).to],
+  ] as const) : [];
+
   const openCreate = () => {
     setFormError('');
-    setForm({ id: null, scope: assignable.team.length ? 'team' : 'individual', ownerId: '', ...presetRange(1, 0), amount: '', notes: '' });
+    const dates = (currentKey && periodRange(currentKey, currentKey)) || { periodFrom: null, periodTo: null, startDate: '', endDate: '' };
+    setForm({ id: null, scope: assignable.team.length ? 'team' : 'individual', ownerId: '', ...dates, amount: '', notes: '' });
   };
   const openEdit = (t: TargetRow) => {
     setFormError('');
-    setForm({ id: t.id, scope: t.scope, ownerId: String(t.ownerId), startDate: t.startDate, endDate: t.endDate, amount: String(t.amount), notes: t.notes || '' });
+    setForm({ id: t.id, scope: t.scope, ownerId: String(t.ownerId), startDate: t.startDate, endDate: t.endDate, periodFrom: t.periodFrom, periodTo: t.periodTo, amount: String(t.amount), notes: t.notes || '' });
   };
 
   const save = async (event: React.FormEvent) => {
@@ -223,6 +232,9 @@ export default function TargetsPage() {
         </label>
       </div>
 
+      {sales.data && <SalesPeriodPanel data={sales.data} onChanged={async () => { await sales.reload(); await load(); }} />}
+      {sales.failed && <p className="text-sm text-amber-700">Sales periods could not be loaded. You can still enter dates by hand.</p>}
+
       {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
 
       {loading ? <p className="text-gray-600">Loading targets...</p> : (
@@ -265,18 +277,19 @@ export default function TargetsPage() {
             </label>
 
             <div className="mt-4 flex flex-wrap gap-2">
-              {([['This month', 1, 0], ['Next month', 1, 1], ['This quarter', 3, 0]] as const).map(([label, months, offset]) => (
-                <button key={label} type="button" onClick={() => setForm({ ...form, ...presetRange(months, offset) })} className="rounded-full border border-gray-200 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">{label}</button>
+              {presets.map(([label, from, to]) => (
+                <button key={label} type="button" onClick={() => { const range = periodRange(from, to); if (range) setForm({ ...form, ...range }); }} className={`rounded-full border px-3 py-1 text-xs font-medium ${form.periodFrom === from && form.periodTo === to ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-gray-200 text-gray-700 hover:bg-gray-50'}`}>{label}</button>
               ))}
             </div>
             <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-sm font-medium text-gray-700">Start date
-                <input type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className={input} />
+                <input type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value, periodFrom: null, periodTo: null })} className={input} />
               </label>
               <label className="block text-sm font-medium text-gray-700">End date
-                <input type="date" required min={form.startDate} value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} className={input} />
+                <input type="date" required min={form.startDate} value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value, periodFrom: null, periodTo: null })} className={input} />
               </label>
             </div>
+            <p className="mt-1 text-xs text-gray-500">{form.periodFrom ? 'Follows the sales period: if the CEO moves its dates, this target moves too.' : 'Custom dates: these stay as typed.'}</p>
             <label className="mt-4 block text-sm font-medium text-gray-700">Target amount (AED)
               <input type="number" required min="1" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className={input} />
             </label>

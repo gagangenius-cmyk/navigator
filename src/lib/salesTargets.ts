@@ -3,6 +3,11 @@ import { QueryTypes, type Transaction } from 'sequelize';
 import { sequelize } from './sequelize';
 import { dubaiToday } from './dubaiDate';
 import { notifyUser } from './notify';
+import { listCollections } from './collections';
+import { ensurePeriodTables, loadPeriodConfig } from './salesPeriods';
+import {
+  getPeriod, periodStart, planEndDateChange, planStartDayChange,
+} from './salesPeriodPolicy';
 import {
   canModifyTarget, subordinateIds, targetPace, visibleOwnerIds,
   type TargetActor, type TargetPerson, type TargetScope, type TargetValues,
@@ -45,6 +50,11 @@ const ensureTables = () => {
           created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
           INDEX idx_sales_target_history (target_id, id)
         )`);
+      // A target set on sales periods keeps their keys, so it moves with them.
+      const [columns] = await sequelize.query("SHOW COLUMNS FROM crm_sales_targets LIKE 'period_from'");
+      if (!(columns as unknown[]).length) {
+        await sequelize.query('ALTER TABLE crm_sales_targets ADD COLUMN period_from CHAR(7) NULL, ADD COLUMN period_to CHAR(7) NULL');
+      }
     })().catch((error) => { ready = null; throw error; });
   }
   return ready;
@@ -60,10 +70,16 @@ export interface SalesTarget {
   notes: string | null;
   status: 'active' | 'cancelled';
   createdBy: number;
+  periodFrom: string | null;
+  periodTo: string | null;
 }
 
+/** Values to store: validated dates and amount, plus the periods they came from (if any). */
+export type TargetInput = TargetValues & { periodFrom: string | null; periodTo: string | null };
+
 const SELECT_TARGET = `SELECT id, scope, owner_id AS ownerId, DATE_FORMAT(start_date, '%Y-%m-%d') AS startDate,
-  DATE_FORMAT(end_date, '%Y-%m-%d') AS endDate, amount, notes, status, created_by AS createdBy FROM crm_sales_targets`;
+  DATE_FORMAT(end_date, '%Y-%m-%d') AS endDate, amount, notes, status, created_by AS createdBy,
+  period_from AS periodFrom, period_to AS periodTo FROM crm_sales_targets`;
 const toTarget = (row: SalesTarget): SalesTarget => ({ ...row, amount: Number(row.amount) });
 
 /** All employees, including inactive ones, so reporting lines and past collections stay intact. */
@@ -99,16 +115,7 @@ export async function listTargetsWithProgress(actor: TargetActor, options: { inc
 
   const from = mine.reduce((min, t) => (t.startDate < min ? t.startDate : min), mine[0].startDate);
   const to = mine.reduce((max, t) => (t.endDate > max ? t.endDate : max), mine[0].endDate);
-  const payments = await sequelize.query<{ employeeId: number | null; day: string; amount: string; verified: number }>(
-    `SELECT COALESCE(o.assignedTo, l.assignTo) AS employeeId, DATE_FORMAT(p.paymentDate, '%Y-%m-%d') AS day,
-            p.paidAmount AS amount, LOWER(COALESCE(p.accountantStatus, '')) = 'verified' AS verified
-     FROM crm_opportunity_payments p
-     JOIN crm_opportunities o ON o.id = p.opportunityId AND o.is_deleted = 0
-     LEFT JOIN crm_forum_leads l ON l.id = o.leadId
-     WHERE p.paymentDate >= :from AND p.paymentDate < DATE_ADD(:to, INTERVAL 1 DAY)
-       AND LOWER(COALESCE(p.accountantStatus, '')) <> 'rejected'`,
-    { replacements: { from, to }, type: QueryTypes.SELECT },
-  );
+  const payments = await listCollections(from, to);
 
   const today = dubaiToday();
   const result = mine.map((target) => {
@@ -119,8 +126,8 @@ export async function listTargetsWithProgress(actor: TargetActor, options: { inc
     let pending = 0;
     for (const payment of payments) {
       if (!members.has(Number(payment.employeeId)) || payment.day < target.startDate || payment.day > target.endDate) continue;
-      if (Number(payment.verified)) achieved += Number(payment.amount);
-      else pending += Number(payment.amount);
+      if (payment.verified) achieved += payment.amount;
+      else pending += payment.amount;
     }
     const allocated = target.scope !== 'team' ? null : targets
       .filter((t) => t.status === 'active' && t.scope === 'individual' && members.has(t.ownerId)
@@ -196,13 +203,13 @@ const tell = async (actorId: number, target: SalesTarget, verb: string) => {
   }
 };
 
-export async function createTarget(actorId: number, scope: TargetScope, ownerId: number, values: TargetValues) {
+export async function createTarget(actorId: number, scope: TargetScope, ownerId: number, values: TargetInput) {
   await ensureTables();
   const id = await sequelize.transaction(async (transaction) => {
     await assertNoOverlap(transaction, { ownerId, scope, ...values });
     const [insertId] = await sequelize.query(
-      `INSERT INTO crm_sales_targets (scope, owner_id, start_date, end_date, amount, notes, created_by)
-       VALUES (:scope, :ownerId, :startDate, :endDate, :amount, :notes, :actorId)`,
+      `INSERT INTO crm_sales_targets (scope, owner_id, start_date, end_date, amount, notes, created_by, period_from, period_to)
+       VALUES (:scope, :ownerId, :startDate, :endDate, :amount, :notes, :actorId, :periodFrom, :periodTo)`,
       { replacements: { scope, ownerId, actorId, ...values }, type: QueryTypes.INSERT, transaction },
     );
     await addHistory(transaction, Number(insertId), 'created', actorId, null, { scope, ownerId, ...values });
@@ -213,11 +220,12 @@ export async function createTarget(actorId: number, scope: TargetScope, ownerId:
   return target;
 }
 
-export async function updateTarget(actorId: number, existing: SalesTarget, values: TargetValues) {
+export async function updateTarget(actorId: number, existing: SalesTarget, values: TargetInput) {
   await sequelize.transaction(async (transaction) => {
     await assertNoOverlap(transaction, { ownerId: existing.ownerId, scope: existing.scope, excludeId: existing.id, ...values });
     await sequelize.query(
-      `UPDATE crm_sales_targets SET start_date = :startDate, end_date = :endDate, amount = :amount, notes = :notes
+      `UPDATE crm_sales_targets SET start_date = :startDate, end_date = :endDate, amount = :amount, notes = :notes,
+         period_from = :periodFrom, period_to = :periodTo
        WHERE id = :id AND status = 'active'`,
       { replacements: { id: existing.id, ...values }, transaction },
     );
@@ -246,4 +254,65 @@ export async function targetHistory(targetId: number) {
      WHERE h.target_id = :targetId ORDER BY h.id DESC`,
     { replacements: { targetId }, type: QueryTypes.SELECT },
   );
+}
+
+/**
+ * CEO change to the sales month: either one period's end date or the default start day.
+ * Targets set on periods move with them in the same transaction.
+ */
+export async function changeSalesPeriod(
+  actorId: number,
+  change: { key: string; endDate: string } | { startDay: number },
+) {
+  await ensurePeriodTables();
+  await ensureTables();
+  const today = dubaiToday();
+  const moved = await sequelize.transaction(async (transaction) => {
+    // Serialises period changes against each other.
+    await sequelize.query('SELECT from_key FROM crm_sales_period_rules FOR UPDATE', { type: QueryTypes.SELECT, transaction });
+    const before = await loadPeriodConfig(transaction);
+    const run = (sql: string, replacements: Record<string, unknown>) => sequelize.query(sql, { replacements, transaction });
+    let details: object;
+
+    if ('startDay' in change) {
+      const plan = planStartDayChange(before, change.startDay, today);
+      if ('error' in plan) throw new TargetError(plan.error, 400);
+      await run('DELETE FROM crm_sales_period_overrides WHERE period_key >= :fromKey', plan);
+      await run('DELETE FROM crm_sales_period_rules WHERE from_key >= :fromKey', plan);
+      await run('INSERT INTO crm_sales_period_rules (from_key, start_day, set_by) VALUES (:fromKey, :startDay, :actorId)',
+        { ...plan, startDay: change.startDay, actorId });
+      details = { startDay: change.startDay, fromKey: plan.fromKey };
+    } else {
+      const plan = planEndDateChange(before, change.key, change.endDate, today);
+      if ('error' in plan) throw new TargetError(plan.error, 400);
+      await run(
+        `INSERT INTO crm_sales_period_overrides (period_key, start_date, set_by) VALUES (:nextKey, :startDate, :actorId)
+         ON DUPLICATE KEY UPDATE start_date = VALUES(start_date), set_by = VALUES(set_by)`,
+        { ...plan, actorId });
+      details = { key: change.key, endDate: change.endDate, previousNextStart: periodStart(before, plan.nextKey) };
+    }
+    await run('INSERT INTO crm_sales_period_history (action, details, actor_id) VALUES (:action, :details, :actorId)',
+      { action: 'startDay' in change ? 'start_day' : 'end_date', details: JSON.stringify(details), actorId });
+
+    const after = await loadPeriodConfig(transaction);
+    const linked = (await sequelize.query<SalesTarget>(
+      `${SELECT_TARGET} WHERE status = 'active' AND period_from IS NOT NULL AND period_to IS NOT NULL`,
+      { type: QueryTypes.SELECT, transaction },
+    )).map(toTarget);
+    const changed: SalesTarget[] = [];
+    for (const target of linked) {
+      const startDate = periodStart(after, target.periodFrom!);
+      const endDate = getPeriod(after, target.periodTo!).endDate;
+      if (startDate === target.startDate && endDate === target.endDate) continue;
+      await run('UPDATE crm_sales_targets SET start_date = :startDate, end_date = :endDate WHERE id = :id',
+        { startDate, endDate, id: target.id });
+      await addHistory(transaction, target.id, 'updated', actorId,
+        { startDate: target.startDate, endDate: target.endDate, amount: target.amount },
+        { startDate, endDate, amount: target.amount });
+      changed.push({ ...target, startDate, endDate });
+    }
+    return changed;
+  });
+  for (const target of moved) await tell(actorId, target, 'changed');
+  return { movedTargets: moved.length };
 }

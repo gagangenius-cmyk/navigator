@@ -6,6 +6,7 @@ import { isCeo } from '@/lib/roleChecks';
 import { moneyScope } from '@/lib/moneyScope';
 import { resolveBranchCurrency } from '@/lib/branchCurrency';
 import { dubaiToday } from '@/lib/dubaiDate';
+import { recentPeriods } from '@/lib/salesPeriods';
 import { addMonths, toCents } from '@/lib/installments';
 import { ensureInstallmentColumns, loadPlans } from '@/lib/installmentsServer';
 
@@ -49,7 +50,9 @@ export async function GET(request: NextRequest) {
     const today = dubaiToday();
     const month = today.slice(0, 7);
     const monthStart = `${month}-01`;
-    const lastMonthStart = addMonths(monthStart, -1);
+    // Money received follows the sales month; instalment dues stay on calendar months.
+    const [lastPeriod, period] = await recentPeriods(2);
+    const lastMonthStart = lastPeriod.startDate;
     const projectionMonths = Array.from({ length: PROJECTION_MONTHS }, (_, i) => addMonths(monthStart, i).slice(0, 7));
     const replacements = { branch: auth.branch || 0, userId: auth.id, lastMonthStart };
 
@@ -128,12 +131,12 @@ export async function GET(request: NextRequest) {
     for (const r of receipts) {
       const totals = totalsFor(r.currency || 'AED');
       const cents = toCents(r.amount);
-      if (r.day.startsWith(month)) {
+      if (r.day >= period.startDate && r.day <= period.endDate) {
         totals.receivedMonth += cents;
         if (Number(r.verified)) totals.receivedMonthVerified += cents;
         else totals.receivedMonthPending += cents;
         if (r.day === today) totals.receivedToday += cents;
-      } else if (r.day >= lastMonthStart && r.day < monthStart) {
+      } else if (r.day >= lastMonthStart && r.day < period.startDate) {
         totals.receivedLastMonth += cents;
       }
     }
@@ -197,6 +200,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       scope,
       month,
+      salesPeriod: { startDate: period.startDate, endDate: period.endDate },
       canViewPnl: isCeo(auth),
       totals,
       dueList: dueList.slice(0, 50),

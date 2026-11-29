@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { convertedLeadSql } from '@/lib/leadConversion';
+import { convertedLeadIds } from '@/lib/convertedLeads';
+import { listCollections } from '@/lib/collections';
+import { dubaiToday } from '@/lib/dubaiDate';
 import {
   CrmcForumLeads,
   Appointments,
@@ -22,7 +26,6 @@ const labelFor = (map: Map<string, string>, value: unknown) => {
   return map.get(key) || key
 }
 
-const convertedStatuses = ['Converted', 'converted', 'retained', 'Retained', 'client', 'Client']
 const newStatuses = ['New', 'new']
 
 // Pulled out of the route handler so it can be wrapped in unstable_cache
@@ -70,7 +73,7 @@ async function computeReportData(
         if (resolvedEmployee !== null) { rawConds.push('l.assignTo = :employee'); rawRep.employee = resolvedEmployee }
         const rawWhere = rawConds.length ? `WHERE ${rawConds.join(' AND ')}` : ''
 
-        const [totalLeads, newLeads, convertedLeads] = await Promise.all([
+        const [totalLeads, newLeads, scopedLeads] = await Promise.all([
           CrmcForumLeads.count({
             where: leadBaseWhere
           }),
@@ -80,24 +83,14 @@ async function computeReportData(
               status: { [Op.in]: newStatuses }
             }
           }),
-          CrmcForumLeads.count({
-            where: {
-              ...leadBaseWhere,
-              [Op.or]: [
-                { status: { [Op.in]: convertedStatuses } },
-                { opportunity_status: 'won' }
-              ]
-            }
-          })
+          CrmcForumLeads.findAll({ where: leadBaseWhere, attributes: ['id', 'status'], raw: true })
         ])
 
-        const [activeLeads, moneyTotalsRows, recentLeads, countries, services, programTypes] = await Promise.all([
-          CrmcForumLeads.count({
-            where: {
-              ...leadBaseWhere,
-              status: { [Op.notIn]: [...newStatuses, ...convertedStatuses] }
-            }
-          }),
+        const convertedIds = await convertedLeadIds((scopedLeads as any[]).map((l) => Number(l.id)))
+        const convertedLeads = convertedIds.size
+        const activeLeads = (scopedLeads as any[]).filter((l) => !convertedIds.has(Number(l.id)) && !newStatuses.includes(l.status)).length
+
+        const [moneyTotalsRows, recentLeads, countries, services, programTypes] = await Promise.all([
           // crm_contract_ledger instead of CrmcForumLeads.sum('payTotal'/'payBalance')
           // - one row per real contract (or one synthetic legacy row per lead
           // with none), so a lead's contracts each contribute their own
@@ -231,7 +224,7 @@ async function computeReportData(
              COUNT(*) AS total,
              SUM(CASE WHEN LOWER(COALESCE(status,'')) NOT IN ('new','not_answered') THEN 1 ELSE 0 END) AS contacted,
              SUM(CASE WHEN LOWER(COALESCE(status,'')) IN ('qualified','prospect','converted','retained','client') THEN 1 ELSE 0 END) AS qualified,
-             SUM(CASE WHEN LOWER(COALESCE(status,'')) IN ('converted','retained','client') OR LOWER(COALESCE(opportunity_status,'')) = 'won' THEN 1 ELSE 0 END) AS converted
+             SUM(CASE WHEN ${convertedLeadSql('crm_forum_leads')} THEN 1 ELSE 0 END) AS converted
            FROM crm_forum_leads
            ${where}`,
           { replacements: rep, type: QueryTypes.SELECT }
@@ -397,11 +390,11 @@ async function computeReportData(
           sequelize.query<{ employeeId: number; leadCount: number; convertedLeadCount: number }>(
             `SELECT assignTo AS employeeId,
                COUNT(*) AS leadCount,
-               SUM(CASE WHEN status IN (:convertedStatuses) OR opportunity_status = 'won' THEN 1 ELSE 0 END) AS convertedLeadCount
+               SUM(CASE WHEN ${convertedLeadSql('crm_forum_leads')} THEN 1 ELSE 0 END) AS convertedLeadCount
              FROM crm_forum_leads
              WHERE assignTo IS NOT NULL
              GROUP BY assignTo`,
-            { replacements: { convertedStatuses }, type: QueryTypes.SELECT }
+            { type: QueryTypes.SELECT }
           ),
           sequelize.query<{ employeeId: number; appointmentCount: number }>(
             `SELECT counsilorid AS employeeId, COUNT(*) AS appointmentCount
@@ -410,17 +403,18 @@ async function computeReportData(
              GROUP BY counsilorid`,
             { type: QueryTypes.SELECT }
           ),
-          sequelize.query<{ employeeId: number; paymentCount: number; totalRevenue: number }>(
-            `SELECT emp_id AS employeeId, COUNT(*) AS paymentCount, COALESCE(SUM(amount), 0) AS totalRevenue
-             FROM crm_3party_payment
-             WHERE emp_id IS NOT NULL
-             GROUP BY emp_id`,
-            { type: QueryTypes.SELECT }
-          ),
+          listCollections('2000-01-01', dubaiToday()),
         ])
+        const payStatsById = new Map<number, { paymentCount: number; totalRevenue: number }>()
+        for (const payment of payStatsRows) {
+          if (!payment.verified) continue
+          const stats = payStatsById.get(Number(payment.employeeId)) || { paymentCount: 0, totalRevenue: 0 }
+          stats.paymentCount += 1
+          stats.totalRevenue += payment.amount
+          payStatsById.set(Number(payment.employeeId), stats)
+        }
         const leadStatsById = new Map(leadStatsRows.map(r => [Number(r.employeeId), r]))
         const apptStatsById = new Map(apptStatsRows.map(r => [Number(r.employeeId), r]))
-        const payStatsById = new Map(payStatsRows.map(r => [Number(r.employeeId), r]))
 
         const performanceData = employees.map((emp) => {
           const employeeData = toPlain(emp)

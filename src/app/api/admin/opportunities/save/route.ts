@@ -1,4 +1,6 @@
 import { dubaiToday, dubaiTime } from '@/lib/dubaiDate';
+import { isCounsellor } from '@/lib/roleChecks';
+import { assertLeadAccess } from '@/lib/leadAccess';
 import { NextRequest, NextResponse } from 'next/server';
 import { sequelize } from '@/lib/sequelize';
 import { QueryTypes } from 'sequelize';
@@ -40,11 +42,12 @@ function mergeDraftData(lead: any, stageKey: string, stageData: unknown): string
 
 export async function POST(request: NextRequest) {
   try {
-    // Called on every stage transition of the opportunity flow wizard by
-    // whichever counselor/staff member is currently working the opportunity —
-    // auth-only (no specific permission) rather than a narrow permission that
-    // could break a legitimate stage save.
-    const auth = requireAuth(request);
+    // Called on every stage transition of the opportunity flow wizard, so any
+    // role that works on opportunities may save - but not unrelated staff.
+    const auth = requireAuth(request, [
+      'leads.update', 'leads.create', 'sales.create', 'sales.update', 'payments.create',
+      'payments.update', 'finance.manage', 'operations.update', 'operations.manage',
+    ]);
     if (isAuthError(auth)) return auth;
 
     const body = await request.json();
@@ -64,6 +67,12 @@ export async function POST(request: NextRequest) {
     }
 
     const lead = leadResult as any;
+
+    // A counselor may only work on their own lead.
+    if (isCounsellor(auth)) {
+      const accessError = await assertLeadAccess(auth, Number(leadId));
+      if (accessError) return accessError;
+    }
 
     if (completeFlow && stage === 'retained') {
       return await handleCompleteFlow(leadId, data, lead);

@@ -35,10 +35,7 @@ interface DetailRow {
 }
 
 const todayIso = () => localToday();
-const firstOfMonthIso = () => {
-  const date = new Date();
-  return new Date(date.getFullYear(), date.getMonth(), 1).toISOString().slice(0, 10);
-};
+const firstOfMonthIso = () => `${localToday().slice(0, 8)}01`;
 
 export default function AttendanceReportPage() {
   const [summary, setSummary] = useState<SummaryRow[]>([]);

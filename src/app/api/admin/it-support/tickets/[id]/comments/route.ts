@@ -16,6 +16,9 @@ export async function GET(
     if (error instanceof TicketAccessError) {
       return NextResponse.json({ error: error.message }, { status: 403 });
     }
+    if (error instanceof Error && error.message === 'Ticket not found') {
+      return NextResponse.json({ error: error.message }, { status: 404 });
+    }
     console.error('Failed to fetch IT support ticket comments:', error);
     return NextResponse.json({ error: 'Failed to fetch ticket comments' }, { status: 500 });
   }

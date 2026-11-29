@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { convertedLeadSql } from '@/lib/leadConversion';
 import { dubaiToday } from '@/lib/dubaiDate';
 import { QueryTypes } from 'sequelize';
 import { unstable_cache } from 'next/cache';
@@ -56,17 +57,17 @@ async function computeMonitoringData(scopeToBranch: boolean, userBranch: number)
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) = :today THEN 1 ELSE 0 END) AS today_leads,
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) >= :weekAgo THEN 1 ELSE 0 END) AS week_leads,
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) = :today
-               AND (l.status IN ('Converted','converted','Retained','retained','Client','client') OR l.opportunity_status='won') THEN 1 ELSE 0 END) AS today_converted,
+               AND ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS today_converted,
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) >= :weekAgo
-               AND (l.status IN ('Converted','converted','Retained','retained','Client','client') OR l.opportunity_status='won') THEN 1 ELSE 0 END) AS week_converted,
+               AND ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS week_converted,
           SUM(CASE WHEN EXISTS (
                 SELECT 1 FROM crm_follow_up_reminders fr
                 WHERE fr.lead_id = l.id AND COALESCE(fr.status, 'pending') IN ('pending', 'rescheduled')
                   AND DATE(fr.reminder_date) < :today
               ) THEN 1 ELSE 0 END) AS overdue_followups,
           0 AS pending_appts,
-          SUM(CASE WHEN (l.assignTo IS NULL OR l.assignTo=0) AND l.status NOT IN ('Converted','converted','Retained','retained','Client','client') THEN 1 ELSE 0 END) AS unassigned,
-          SUM(CASE WHEN l.status NOT IN ('Converted','converted','Retained','retained','Client','client','Closed','closed') THEN 1 ELSE 0 END) AS total_active
+          SUM(CASE WHEN (l.assignTo IS NULL OR l.assignTo=0) AND NOT ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS unassigned,
+          SUM(CASE WHEN COALESCE(l.status, '') NOT IN ('Closed','closed') AND NOT ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS total_active
         FROM crm_forum_leads l
         WHERE 1=1 ${leadBranchFilter}`,
         { replacements: { today, weekAgo, ...branchRep }, type: QueryTypes.SELECT }
@@ -105,7 +106,7 @@ async function computeMonitoringData(scopeToBranch: boolean, userBranch: number)
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) = :today THEN 1 ELSE 0 END) AS today_leads,
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) >= :weekAgo THEN 1 ELSE 0 END) AS week_leads,
           SUM(CASE WHEN DATE(COALESCE(l.created,l.regdate)) >= :weekAgo
-               AND (l.status IN ('Converted','converted','Retained','retained','Client','client') OR l.opportunity_status='won') THEN 1 ELSE 0 END) AS week_converted,
+               AND ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS week_converted,
           (SELECT COUNT(*) FROM appointments a WHERE a.counsilorid=e.id AND DATE(a.date)=:today) AS today_appts
         FROM crm_employee e
         LEFT JOIN crm_branch b ON b.id = e.branch
@@ -168,7 +169,7 @@ async function computeMonitoringData(scopeToBranch: boolean, userBranch: number)
       sequelize.query<{ count: number }>(
         `SELECT COUNT(*) AS count FROM crm_forum_leads
         WHERE (assignTo IS NULL OR assignTo=0)
-          AND status NOT IN ('Converted','converted','Retained','retained','Client','client','Closed','closed')
+          AND COALESCE(status, '') NOT IN ('Closed','closed') AND NOT ${convertedLeadSql('crm_forum_leads')}
           ${bareLeadBranchFilter}`,
         { replacements: branchRep, type: QueryTypes.SELECT }
       ),

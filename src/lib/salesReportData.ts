@@ -1,4 +1,5 @@
 import { QueryTypes } from 'sequelize';
+import { convertedLeadSql } from '@/lib/leadConversion';
 import { sequelize } from '@/lib/sequelize';
 
 export interface SalesReportParams {
@@ -44,7 +45,7 @@ export async function getSalesReportData(params: SalesReportParams): Promise<{
   const page = Math.max(1, params.page || 1);
   const limit = Math.min(200, Math.max(1, params.limit || 50));
 
-  const conditions: string[] = ["LOWER(COALESCE(o.status,'')) = 'won'", 'o.is_deleted = 0'];
+  const conditions: string[] = [convertedLeadSql('l'), 'o.is_deleted = 0'];
   const replacements: Record<string, any> = {};
 
   if (params.dateFrom) { conditions.push('o.createdAt >= :dateFrom'); replacements.dateFrom = `${params.dateFrom} 00:00:00`; }
@@ -63,6 +64,7 @@ export async function getSalesReportData(params: SalesReportParams): Promise<{
   const joins = `
       FROM crm_opportunities o
       LEFT JOIN crm_forum_leads l ON l.id = o.leadId
+      LEFT JOIN crm_contracts ct ON ct.opportunity_id = o.id AND ct.is_deleted = 0
       LEFT JOIN crm_employee e ON e.id = o.assignedTo
       LEFT JOIN crm_branch b ON b.id = o.branchId
       LEFT JOIN crm_country_proces cp ON cp.id = CAST(l.country_interest AS UNSIGNED)
@@ -78,6 +80,7 @@ export async function getSalesReportData(params: SalesReportParams): Promise<{
           MAX(paymentDate) AS latestReceiptDate,
           GROUP_CONCAT(COALESCE(receiptNumber, paymentNumber) ORDER BY paymentDate DESC SEPARATOR ', ') AS receiptNumbers
         FROM crm_opportunity_payments
+        WHERE COALESCE(accountantStatus, 'pending') <> 'rejected'
         GROUP BY opportunityId
       ) pr ON pr.opportunityId = o.id`;
 
@@ -103,12 +106,12 @@ export async function getSalesReportData(params: SalesReportParams): Promise<{
         DATE_FORMAT(o.createdAt,'%Y-%m-%d') AS created,
         COALESCE(er.currency_code,'AED') AS currencyCode,
         COALESCE(er.rate_to_aed,1) AS rateToAed,
-        COALESCE(l.payTotal,0) AS totalFeeLocal,
-        COALESCE(l.paidYet,0) AS paidLocal,
-        COALESCE(l.payBalance,0) AS balanceLocal,
-        COALESCE(l.payTotal,0) * COALESCE(er.rate_to_aed,1) AS totalFeeAed,
-        COALESCE(l.paidYet,0) * COALESCE(er.rate_to_aed,1) AS paidAed,
-        COALESCE(l.payBalance,0) * COALESCE(er.rate_to_aed,1) AS balanceAed,
+        COALESCE(ct.pay_total, l.payTotal, 0) AS totalFeeLocal,
+        COALESCE(ct.paid_yet, l.paidYet, 0) AS paidLocal,
+        COALESCE(ct.pay_balance, l.payBalance, 0) AS balanceLocal,
+        COALESCE(ct.pay_total, l.payTotal, 0) * COALESCE(er.rate_to_aed,1) AS totalFeeAed,
+        COALESCE(ct.paid_yet, l.paidYet, 0) * COALESCE(er.rate_to_aed,1) AS paidAed,
+        COALESCE(ct.pay_balance, l.payBalance, 0) * COALESCE(er.rate_to_aed,1) AS balanceAed,
         COALESCE(pr.receiptCount,0) AS receiptCount,
         COALESCE(pr.receiptTotalLocal,0) AS receiptTotalLocal,
         COALESCE(pr.receiptTotalLocal,0) * COALESCE(er.rate_to_aed,1) AS receiptTotalAed,
@@ -130,9 +133,9 @@ export async function getSalesReportData(params: SalesReportParams): Promise<{
       `SELECT
         COUNT(*) AS opportunities,
         COUNT(*) AS won,
-        COALESCE(SUM(COALESCE(l.payTotal,0) * COALESCE(er.rate_to_aed,1)),0) AS totalAed,
-        COALESCE(SUM(COALESCE(l.paidYet,0) * COALESCE(er.rate_to_aed,1)),0) AS collectedAed,
-        COALESCE(SUM(COALESCE(l.payBalance,0) * COALESCE(er.rate_to_aed,1)),0) AS balanceAed
+        COALESCE(SUM(COALESCE(ct.pay_total, l.payTotal, 0) * COALESCE(er.rate_to_aed,1)),0) AS totalAed,
+        COALESCE(SUM(COALESCE(ct.paid_yet, l.paidYet, 0) * COALESCE(er.rate_to_aed,1)),0) AS collectedAed,
+        COALESCE(SUM(COALESCE(ct.pay_balance, l.payBalance, 0) * COALESCE(er.rate_to_aed,1)),0) AS balanceAed
       ${joins}
       WHERE ${whereSql}`,
       { replacements, type: QueryTypes.SELECT }

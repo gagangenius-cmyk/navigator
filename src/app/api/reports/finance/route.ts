@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { recentPeriods } from '@/lib/salesPeriods';
 import { CrmcForumLeadsContracts, CrmcForumLeads, CrmPayHistory, Crm3partyPayment, CrmEmployee, CrmBranch, CrmVendors } from '@/models';
 import { Op, QueryTypes } from 'sequelize';
 import { unstable_cache } from 'next/cache';
@@ -48,7 +49,8 @@ async function computeFinanceData(
         startDate = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
         break;
       default: // month
-        startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        // The running sales month.
+        startDate = new Date(`${(await recentPeriods(1))[0].startDate}T00:00:00Z`);
     }
 
     // Build where clause for contracts
@@ -122,8 +124,9 @@ async function computeFinanceData(
     const contracts = toPlainArray(contractRows);
 
     // Fetch payment history for all leads
+    // Money received in the selected period.
     const paymentHistoryRows = await CrmPayHistory.findAll({
-      where: leadIdScope,
+      where: { ...leadIdScope, date: { [Op.gte]: startDate } },
       attributes: [
         'id', 'leadId', 'amount', 'counselor_receipt', 'date', 'payMethod',
         'payBalance', 'tax', 'payCategory', 'payment_remarks', 'status',
@@ -194,20 +197,10 @@ async function computeFinanceData(
 
     // Calculate financial metrics from contracts
     const contractsWithLeads = contracts.filter(c => leadMap.has(c.leadId));
-    const totalContractValue = contractsWithLeads.reduce((sum, contract) => {
-      const lead = leadMap.get(contract.leadId);
-      return sum + amount(lead?.payTotal);
-    }, 0);
-    
-    const totalPaidFromContracts = contractsWithLeads.reduce((sum, contract) => {
-      const lead = leadMap.get(contract.leadId);
-      return sum + amount(lead?.paidYet);
-    }, 0);
-    
-    const totalBalanceFromContracts = contractsWithLeads.reduce((sum, contract) => {
-      const lead = leadMap.get(contract.leadId);
-      return sum + amount(lead?.payBalance);
-    }, 0);
+    // One figure per lead registered in the period (its contracts are already summed).
+    const totalContractValue = leads.reduce((sum, lead) => sum + amount(lead.payTotal), 0);
+    const totalPaidFromContracts = leads.reduce((sum, lead) => sum + amount(lead.paidYet), 0);
+    const totalBalanceFromContracts = leads.reduce((sum, lead) => sum + amount(lead.payBalance), 0);
 
     // Calculate payment history metrics
     const totalPaymentHistory = paymentHistory.reduce((sum, payment) => sum + amount(payment.amount), 0);
@@ -217,8 +210,8 @@ async function computeFinanceData(
 
     // Combined financial metrics
     const totalRevenue = totalContractValue;
-    const totalPaid = totalPaidFromContracts + totalPaymentHistory + totalThirdPartyPayments;
-    const pendingRevenue = totalRevenue - totalPaid;
+    const totalPaid = totalPaidFromContracts;
+    const pendingRevenue = totalBalanceFromContracts;
     const totalTaxes = totalTaxCollected + totalThirdPartyTax;
 
     // Verification rate

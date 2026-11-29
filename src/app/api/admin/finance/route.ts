@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { convertedLeadSql } from '@/lib/leadConversion';
 import { QueryTypes } from 'sequelize';
 import { sequelize, connectDB } from '@/lib/sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
@@ -61,7 +62,7 @@ export async function GET(request: NextRequest) {
       }>(
         `SELECT
           COUNT(DISTINCT o.id) AS total_opps,
-          SUM(CASE WHEN o.status='won' THEN 1 ELSE 0 END) AS won_opps,
+          SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS won_opps,
           COALESCE(SUM(COALESCE(ct.pay_total, l.payTotal)),0) AS total_revenue,
           COALESCE(SUM(COALESCE(ct.paid_yet, l.paidYet)),0) AS collected,
           COALESCE(SUM(COALESCE(ct.pay_balance, l.payBalance)),0) AS balance,

@@ -23,6 +23,9 @@ import {
 import { Line, Bar, Pie, Doughnut } from 'react-chartjs-2';
 import { useAuth } from '@/contexts/AuthContext';
 import LeadStatusPopup from '@/components/dashboard/LeadStatusPopup';
+import { useSalesPeriods } from '@/hooks/useSalesPeriods';
+import { shiftKey } from '@/lib/salesPeriodPolicy';
+import { formatDueDate } from '@/lib/installments';
 import CounselorLeadsPopup from '@/components/dashboard/CounselorLeadsPopup';
 
 // Register Chart.js components ONCE
@@ -167,21 +170,19 @@ export default function AdminDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<string>('');
   const [error, setError] = useState<string>('');
-  // Dashboard defaults to the current calendar month (1st to last day) —
-  // a plain <input type="month"> keeps that "whole month" framing explicit
-  // instead of letting someone pick an arbitrary/partial date range.
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  });
+  // The picker moves by sales month ("7th to 6th" - src/lib/salesPeriodPolicy.ts),
+  // named by the month it starts in. Empty until the periods arrive.
+  const sales = useSalesPeriods();
+  const [pickedMonth, setSelectedMonth] = useState('');
+  const selectedMonth = pickedMonth || sales.data?.currentKey || (sales.failed ? dubaiToday().slice(0, 7) : '');
   const dateRange = useMemo(() => {
+    if (!selectedMonth) return { from: '', to: '' };
+    const period = sales.data?.periods.find((p) => p.key === selectedMonth);
+    if (period) return { from: period.startDate, to: period.endDate };
     const [year, month] = selectedMonth.split('-').map(Number);
-    const fmt = (d: Date) => d.toISOString().split('T')[0];
-    return {
-      from: fmt(new Date(year, month - 1, 1)),
-      to: fmt(new Date(year, month, 0)),
-    };
-  }, [selectedMonth]);
+    const iso = (day: number, offset = 0) => new Date(Date.UTC(year, month - 1 + offset, day)).toISOString().slice(0, 10);
+    return { from: iso(1), to: iso(0, 1) };
+  }, [selectedMonth, sales.data]);
   const [recentLeadsData, setRecentLeadsData] = useState<any[]>([]);
   const [recentAppointmentsData, setRecentAppointmentsData] = useState<any[]>([]);
   const [todayAppointmentsData, setTodayAppointmentsData] = useState<any[]>([]);
@@ -197,6 +198,7 @@ export default function AdminDashboard() {
   const [remarkSuccess, setRemarkSuccess] = useState('');
 
   useEffect(() => {
+    if (!dateRange.from) return;
     const fetchDashboardData = async () => {
       try {
         setIsLoading(true);
@@ -585,9 +587,7 @@ export default function AdminDashboard() {
                 type="button"
                 title="Previous month"
                 onClick={() => {
-                  const [y, m] = selectedMonth.split('-').map(Number);
-                  const d = new Date(y, m - 2, 1);
-                  setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+                  if (selectedMonth) setSelectedMonth(shiftKey(selectedMonth, -1));
                 }}
                 className="px-2 py-1 text-gray-500 hover:text-gray-900"
               >
@@ -598,14 +598,14 @@ export default function AdminDashboard() {
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
                 className="border-0 text-sm text-gray-900 focus:outline-none focus:ring-0"
+                title="Sales month"
               />
+              {dateRange.from && <span className="whitespace-nowrap px-1 text-xs text-gray-500">{formatDueDate(dateRange.from)} – {formatDueDate(dateRange.to)}</span>}
               <button
                 type="button"
                 title="Next month"
                 onClick={() => {
-                  const [y, m] = selectedMonth.split('-').map(Number);
-                  const d = new Date(y, m, 1);
-                  setSelectedMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+                  if (selectedMonth) setSelectedMonth(shiftKey(selectedMonth, 1));
                 }}
                 className="px-2 py-1 text-gray-500 hover:text-gray-900"
               >
@@ -646,7 +646,7 @@ export default function AdminDashboard() {
         <div className="mb-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-4">
           <StatCard title="Total Leads" value={stats.totalLeads.toLocaleString()} icon="👥" change={leadsChange?.change} changeType={leadsChange?.changeType} />
           <StatCard title="Total Clients" value={stats.totalClients.toLocaleString()} icon="👤" />
-          <StatCard title="Revenue" value={`${currencyCode} ${stats.totalRevenue.toLocaleString()}`} icon="💰" />
+          <StatCard title="Contract value (excl. VAT)" value={`${currencyCode} ${stats.totalRevenue.toLocaleString()}`} icon="💰" />
           <StatCard title="Conversion Rate" value={`${stats.conversionRate}%`} icon="📈" change={conversionChange?.change} changeType={conversionChange?.changeType} />
         </div>
 

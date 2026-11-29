@@ -65,7 +65,8 @@ export async function GET(request: NextRequest) {
     const joinClause = `
       FROM crm_contract_ledger cl
       JOIN crm_forum_leads l ON l.id = cl.leadId
-      LEFT JOIN crm_opportunity_agreements a ON a.opportunityId = cl.opportunityId AND a.is_deleted = 0
+      LEFT JOIN crm_opportunity_agreements a ON a.id = (
+        SELECT MAX(a2.id) FROM crm_opportunity_agreements a2 WHERE a2.opportunityId = cl.opportunityId AND a2.is_deleted = 0)
       LEFT JOIN crm_employee e1 ON l.Counsilor = e1.id
       LEFT JOIN crm_employee e2 ON l.assignTo  = e2.id
       LEFT JOIN crm_branch b   ON cl.branchId  = b.id
@@ -105,7 +106,6 @@ export async function GET(request: NextRequest) {
          (SELECT COUNT(*) FROM crm_pay_history ph WHERE (cl.contractId IS NOT NULL AND ph.contract_id = cl.contractId) OR (cl.contractId IS NULL AND ph.leadId = l.id AND ph.contract_id IS NULL)) AS paymentCount
        ${joinClause}
        ${where}
-       GROUP BY cl.leadId, cl.contractId, a.id, e1.name, e2.name, b.branch, cp.name, s.name, pt.type
        ORDER BY cl.payBalance DESC
        LIMIT :limit OFFSET :offset`,
       { replacements: { ...rep, limit, offset }, type: QueryTypes.SELECT }

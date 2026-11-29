@@ -1,23 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { QueryTypes } from 'sequelize';
 import { sequelize, connectDB } from '@/lib/sequelize';
-import { verifyToken } from '@/lib/auth';
+import { requireAuth, isAuthError } from '@/lib/apiAuth';
 
 let dbReady = false;
 async function ensureDB() {
   if (!dbReady) { await connectDB(); dbReady = true; }
 }
 
+/** A JSON column arrives parsed; a text column arrives as a string. */
+const asObject = (value: unknown) => {
+  if (typeof value !== 'string') return value ?? {};
+  try { return JSON.parse(value || '{}'); } catch { return {}; }
+};
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const token =
-    request.cookies.get('auth-token')?.value ||
-    request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
-  if (!token || !verifyToken(token)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const auth = requireAuth(request, ['admin.access', 'marketing.manage']);
+  if (isAuthError(auth)) return auth;
 
   await ensureDB();
   const { id } = await params;
@@ -71,8 +73,8 @@ export async function GET(
   return NextResponse.json({
     lead: {
       ...lead,
-      raw_lead_data: JSON.parse(lead.raw_lead_data || '{}'),
-      normalized_lead_data: JSON.parse(lead.normalized_lead_data || '{}'),
+      raw_lead_data: asObject(lead.raw_lead_data),
+      normalized_lead_data: asObject(lead.normalized_lead_data),
     },
     deliveries,
   });

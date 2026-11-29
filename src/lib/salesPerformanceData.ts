@@ -1,5 +1,11 @@
+// Sales Performance report. Months are sales periods, revenue is verified money
+// received (as in targets and Lead Performance) and "won" is a converted lead.
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
+import { listCollections, type Collection } from '@/lib/collections';
+import { isConvertedLead } from '@/lib/leadConversion';
+import { recentPeriods } from '@/lib/salesPeriods';
+import type { SalesPeriod } from '@/lib/salesPeriodPolicy';
 
 export interface SalesPerformanceParams {
   branchId?: number | null;
@@ -36,271 +42,6 @@ export interface EntityPerformanceRow {
   conversionRate: number;
 }
 
-const n = (v: unknown) => Number(v || 0);
-const round2 = (v: number) => Math.round(v * 100) / 100;
-
-const monthLabel = (ym: string) => {
-  const [y, m] = ym.split('-').map(Number);
-  return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-};
-
-// AED-normalization joins, mirrored from src/lib/salesReportData.ts so both
-// reports convert local-currency lead fees to AED the same way.
-const REVENUE_JOIN = `
-      LEFT JOIN crm_forum_leads l ON l.id = o.leadId
-      LEFT JOIN crm_branch_exchange_rate_map bm ON bm.branch_id = o.branchId
-      LEFT JOIN crm_exchange_rate er ON er.id = bm.exchange_rate_id AND er.status = 1`;
-const REVENUE_EXPR = `COALESCE(SUM(COALESCE(l.payTotal,0) * COALESCE(er.rate_to_aed,1)), 0)`;
-
-function deriveMonthly(
-  leadsByMonth: Map<string, number>,
-  wonByMonth: Map<string, { count: number; revenue: number }>,
-  months: number,
-): MonthlyPoint[] {
-  const points: MonthlyPoint[] = [];
-  const now = new Date();
-  for (let i = months - 1; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const leadsCount = leadsByMonth.get(key) || 0;
-    const won = wonByMonth.get(key) || { count: 0, revenue: 0 };
-    points.push({
-      month: key,
-      monthLabel: monthLabel(key),
-      leadsCount,
-      wonCount: won.count,
-      revenueAed: round2(won.revenue),
-      avgSaleAed: won.count > 0 ? round2(won.revenue / won.count) : 0,
-      conversionRate: leadsCount > 0 ? round2((won.count / leadsCount) * 100) : 0,
-    });
-  }
-  return points;
-}
-
-/**
- * Company-wide (or branch/counselor-scoped) monthly sales trend: leads
- * created, won deals, AED revenue, avg sale value and conversion rate for
- * each of the last `months` calendar months (default 3).
- */
-export async function getMonthlyTrend(params: SalesPerformanceParams): Promise<MonthlyPoint[]> {
-  const months = Math.min(24, Math.max(1, params.months || 3));
-  const startDate = new Date();
-  startDate.setDate(1);
-  startDate.setMonth(startDate.getMonth() - (months - 1));
-  const startDateStr = startDate.toISOString().slice(0, 10);
-
-  const leadConditions = ['l.regdate >= :startDate'];
-  const wonConditions = ["LOWER(COALESCE(o.status,'')) = 'won'", 'o.createdAt >= :startDate'];
-  const replacements: Record<string, unknown> = { startDate: startDateStr };
-
-  if (params.branchId) {
-    leadConditions.push('l.branch = :branchId');
-    wonConditions.push('o.branchId = :branchId');
-    replacements.branchId = params.branchId;
-  }
-  if (params.counselorId) {
-    leadConditions.push('l.Counsilor = :counselorId');
-    wonConditions.push('o.assignedTo = :counselorId');
-    replacements.counselorId = params.counselorId;
-  }
-
-  const [leadRows, wonRows] = await Promise.all([
-    sequelize.query<{ month: string; leadsCount: number }>(
-      `SELECT DATE_FORMAT(l.regdate, '%Y-%m') AS month, COUNT(*) AS leadsCount
-       FROM crm_forum_leads l
-       WHERE ${leadConditions.join(' AND ')}
-       GROUP BY DATE_FORMAT(l.regdate, '%Y-%m')`,
-      { replacements, type: QueryTypes.SELECT }
-    ),
-    sequelize.query<{ month: string; wonCount: number; revenueAed: number }>(
-      `SELECT DATE_FORMAT(o.createdAt, '%Y-%m') AS month, COUNT(*) AS wonCount, ${REVENUE_EXPR} AS revenueAed
-       FROM crm_opportunities o
-       ${REVENUE_JOIN}
-       WHERE ${wonConditions.join(' AND ')}
-       GROUP BY DATE_FORMAT(o.createdAt, '%Y-%m')`,
-      { replacements, type: QueryTypes.SELECT }
-    ),
-  ]);
-
-  const leadsByMonth = new Map(leadRows.map((r) => [r.month, n(r.leadsCount)]));
-  const wonByMonth = new Map(wonRows.map((r) => [r.month, { count: n(r.wonCount), revenue: n(r.revenueAed) }]));
-
-  return deriveMonthly(leadsByMonth, wonByMonth, months);
-}
-
-/**
- * Per-branch rollup (leads, won deals, revenue, avg sale, conversion rate)
- * for the given window, with each branch's Branch Manager attached.
- */
-export async function getBranchPerformance(params: { months?: number } = {}): Promise<EntityPerformanceRow[]> {
-  const months = Math.min(24, Math.max(1, params.months || 3));
-  const startDate = new Date();
-  startDate.setDate(1);
-  startDate.setMonth(startDate.getMonth() - (months - 1));
-  const startDateStr = startDate.toISOString().slice(0, 10);
-
-  const rows = await sequelize.query<{
-    id: number; branchName: string; branchManagerName: string | null;
-    leadsCount: number; wonCount: number; revenueAed: number;
-  }>(
-    `SELECT
-       b.id, b.branch AS branchName,
-       (SELECT e2.name FROM crm_employee e2 JOIN crm_role r2 ON r2.id = e2.role
-        WHERE r2.name IN ('Team Leader', 'Area Manager') AND e2.branch = b.id AND e2.status = 1 LIMIT 1) AS branchManagerName,
-       COALESCE(lc.leadsCount, 0) AS leadsCount,
-       COALESCE(oc.wonCount, 0) AS wonCount,
-       COALESCE(oc.revenueAed, 0) AS revenueAed
-     FROM crm_branch b
-     LEFT JOIN (
-       SELECT branch AS branchId, COUNT(*) AS leadsCount
-       FROM crm_forum_leads
-       WHERE regdate >= :startDate
-       GROUP BY branch
-     ) lc ON lc.branchId = b.id
-     LEFT JOIN (
-       SELECT o.branchId, COUNT(*) AS wonCount, ${REVENUE_EXPR} AS revenueAed
-       FROM crm_opportunities o
-       ${REVENUE_JOIN}
-       WHERE LOWER(COALESCE(o.status,'')) = 'won' AND o.createdAt >= :startDate
-       GROUP BY o.branchId
-     ) oc ON oc.branchId = b.id
-     WHERE b.status = 1
-     ORDER BY revenueAed DESC, leadsCount DESC`,
-    { replacements: { startDate: startDateStr }, type: QueryTypes.SELECT }
-  );
-
-  return rows.map((r) => {
-    const leadsCount = n(r.leadsCount);
-    const wonCount = n(r.wonCount);
-    const revenueAed = round2(n(r.revenueAed));
-    return {
-      id: r.id,
-      name: r.branchName,
-      branchManagerName: r.branchManagerName || 'Unassigned',
-      leadsCount,
-      wonCount,
-      revenueAed,
-      avgSaleAed: wonCount > 0 ? round2(revenueAed / wonCount) : 0,
-      conversionRate: leadsCount > 0 ? round2((wonCount / leadsCount) * 100) : 0,
-    };
-  });
-}
-
-/**
- * Per-counselor rollup, restricted to employees who actually have at least
- * one lead or won deal in the window (rather than dumping every employee).
- */
-export async function getCounselorPerformance(params: { months?: number; branchId?: number | null } = {}): Promise<EntityPerformanceRow[]> {
-  const months = Math.min(24, Math.max(1, params.months || 3));
-  const startDate = new Date();
-  startDate.setDate(1);
-  startDate.setMonth(startDate.getMonth() - (months - 1));
-  const startDateStr = startDate.toISOString().slice(0, 10);
-
-  const branchFilter = params.branchId ? 'AND e.branch = :branchId' : '';
-  const replacements: Record<string, unknown> = { startDate: startDateStr };
-  if (params.branchId) replacements.branchId = params.branchId;
-
-  const rows = await sequelize.query<{
-    id: number; name: string; branchId: number | null; branchName: string | null;
-    leadsCount: number; wonCount: number; revenueAed: number;
-  }>(
-    `SELECT
-       e.id, e.name, e.branch AS branchId, b.branch AS branchName,
-       COALESCE(lc.leadsCount, 0) AS leadsCount,
-       COALESCE(oc.wonCount, 0) AS wonCount,
-       COALESCE(oc.revenueAed, 0) AS revenueAed
-     FROM crm_employee e
-     LEFT JOIN crm_branch b ON b.id = e.branch
-     LEFT JOIN (
-       SELECT Counsilor AS empId, COUNT(*) AS leadsCount
-       FROM crm_forum_leads
-       WHERE regdate >= :startDate
-       GROUP BY Counsilor
-     ) lc ON lc.empId = e.id
-     LEFT JOIN (
-       SELECT o.assignedTo AS empId, COUNT(*) AS wonCount, ${REVENUE_EXPR} AS revenueAed
-       FROM crm_opportunities o
-       ${REVENUE_JOIN}
-       WHERE LOWER(COALESCE(o.status,'')) = 'won' AND o.createdAt >= :startDate
-       GROUP BY o.assignedTo
-     ) oc ON oc.empId = e.id
-     WHERE e.status = 1 ${branchFilter} AND (COALESCE(lc.leadsCount,0) > 0 OR COALESCE(oc.wonCount,0) > 0)
-     ORDER BY revenueAed DESC, leadsCount DESC`,
-    { replacements, type: QueryTypes.SELECT }
-  );
-
-  return rows.map((r) => {
-    const leadsCount = n(r.leadsCount);
-    const wonCount = n(r.wonCount);
-    const revenueAed = round2(n(r.revenueAed));
-    return {
-      id: r.id,
-      name: r.name,
-      branchId: r.branchId,
-      branchName: r.branchName || 'N/A',
-      leadsCount,
-      wonCount,
-      revenueAed,
-      avgSaleAed: wonCount > 0 ? round2(revenueAed / wonCount) : 0,
-      conversionRate: leadsCount > 0 ? round2((wonCount / leadsCount) * 100) : 0,
-    };
-  });
-}
-
-function windowStart(months: number) {
-  const startDate = new Date();
-  startDate.setDate(1);
-  startDate.setMonth(startDate.getMonth() - (Math.min(24, Math.max(1, months)) - 1));
-  return startDate.toISOString().slice(0, 10);
-}
-
-function toBreakdown(rows: Array<{ label: string | null; count: number }>, fallbackLabel = 'Unspecified'): BreakdownRow[] {
-  const total = rows.reduce((sum, r) => sum + n(r.count), 0);
-  return rows
-    .map((r) => ({
-      label: r.label?.trim() || fallbackLabel,
-      count: n(r.count),
-      percent: total > 0 ? round2((n(r.count) / total) * 100) : 0,
-    }))
-    .sort((a, b) => b.count - a.count);
-}
-
-/** Lead status distribution (New, Contacted, Qualified, etc.) for the window/scope. */
-export async function getLeadStatusBreakdown(params: SalesPerformanceParams): Promise<BreakdownRow[]> {
-  const conditions = ['l.regdate >= :startDate'];
-  const replacements: Record<string, unknown> = { startDate: windowStart(params.months || 3) };
-  if (params.branchId) { conditions.push('l.branch = :branchId'); replacements.branchId = params.branchId; }
-  if (params.counselorId) { conditions.push('l.Counsilor = :counselorId'); replacements.counselorId = params.counselorId; }
-
-  const rows = await sequelize.query<{ label: string | null; count: number }>(
-    `SELECT l.status AS label, COUNT(*) AS count
-     FROM crm_forum_leads l
-     WHERE ${conditions.join(' AND ')}
-     GROUP BY l.status`,
-    { replacements, type: QueryTypes.SELECT }
-  );
-  return toBreakdown(rows, 'No status');
-}
-
-/** Lead source distribution (Facebook, Google, Referral, etc.) for the window/scope. */
-export async function getLeadSourceBreakdown(params: SalesPerformanceParams): Promise<BreakdownRow[]> {
-  const conditions = ['l.regdate >= :startDate'];
-  const replacements: Record<string, unknown> = { startDate: windowStart(params.months || 3) };
-  if (params.branchId) { conditions.push('l.branch = :branchId'); replacements.branchId = params.branchId; }
-  if (params.counselorId) { conditions.push('l.Counsilor = :counselorId'); replacements.counselorId = params.counselorId; }
-
-  const rows = await sequelize.query<{ label: string | null; count: number }>(
-    `SELECT COALESCE(s.name, l.market_source) AS label, COUNT(*) AS count
-     FROM crm_forum_leads l
-     LEFT JOIN crm_source s ON s.id = CAST(l.market_source AS UNSIGNED)
-     WHERE ${conditions.join(' AND ')}
-     GROUP BY COALESCE(s.name, l.market_source)`,
-    { replacements, type: QueryTypes.SELECT }
-  );
-  return toBreakdown(rows, 'Unknown source');
-}
-
 export interface SourcePerformanceRow {
   source: string;
   leadsCount: number;
@@ -310,64 +51,164 @@ export interface SourcePerformanceRow {
   conversionRate: number;
 }
 
-/**
- * Leads vs won-conversion performance grouped by lead source, for the
- * window/scope — "which channels actually convert", not just lead volume.
- */
-export async function getSourcePerformance(params: SalesPerformanceParams): Promise<SourcePerformanceRow[]> {
-  const startDate = windowStart(params.months || 3);
-  const leadConditions = ['l.regdate >= :startDate'];
-  const wonConditions = ["LOWER(COALESCE(o.status,'')) = 'won'", 'o.createdAt >= :startDate'];
-  const replacements: Record<string, unknown> = { startDate };
+const round2 = (v: number) => Math.round(v * 100) / 100;
 
-  if (params.branchId) {
-    leadConditions.push('l.branch = :branchId');
-    wonConditions.push('o.branchId = :branchId');
-    replacements.branchId = params.branchId;
-  }
-  if (params.counselorId) {
-    leadConditions.push('l.Counsilor = :counselorId');
-    wonConditions.push('o.assignedTo = :counselorId');
-    replacements.counselorId = params.counselorId;
-  }
+interface Lead {
+  id: number;
+  day: string;
+  branchId: number | null;
+  counselorId: number | null;
+  status: string | null;
+  source: string | null;
+  converted: boolean;
+}
 
-  const [leadRows, wonRows] = await Promise.all([
-    sequelize.query<{ source: string | null; leadsCount: number }>(
-      `SELECT COALESCE(s.name, l.market_source) AS source, COUNT(*) AS leadsCount
-       FROM crm_forum_leads l
-       LEFT JOIN crm_source s ON s.id = CAST(l.market_source AS UNSIGNED)
-       WHERE ${leadConditions.join(' AND ')}
-       GROUP BY COALESCE(s.name, l.market_source)`,
-      { replacements, type: QueryTypes.SELECT }
+interface Money extends Collection { source: string | null }
+
+export interface SalesData {
+  periods: SalesPeriod[];
+  leads: Lead[];
+  money: Money[];
+}
+
+/** Everything the report needs, loaded once and scoped by the caller's branch / counselor. */
+export async function loadSalesData(params: SalesPerformanceParams): Promise<SalesData> {
+  const periods = await recentPeriods(Math.min(24, Math.max(1, params.months || 3)));
+  const from = periods[0].startDate;
+  const to = periods[periods.length - 1].endDate;
+
+  const sourceName = 'COALESCE(s.name, l.market_source)';
+  const sourceJoin = 'LEFT JOIN crm_source s ON s.id = CAST(l.market_source AS UNSIGNED)';
+  const leadDay = 'DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate))';
+  const [rows, collections] = await Promise.all([
+    sequelize.query<Omit<Lead, 'converted' | 'day'> & { day: string; opportunityStatus: string | null; paid: string | null }>(
+      `SELECT l.id, DATE_FORMAT(${leadDay}, '%Y-%m-%d') AS day, l.branch AS branchId, l.assignTo AS counselorId,
+              l.status, l.opportunity_status AS opportunityStatus, ${sourceName} AS source, m.paid
+       FROM crm_forum_leads l ${sourceJoin}
+       LEFT JOIN (SELECT leadId, SUM(paidYet) AS paid FROM crm_contract_ledger GROUP BY leadId) m ON m.leadId = l.id
+       WHERE ${leadDay} BETWEEN :from AND :to`,
+      { replacements: { from, to }, type: QueryTypes.SELECT },
     ),
-    sequelize.query<{ source: string | null; wonCount: number; revenueAed: number }>(
-      `SELECT COALESCE(s.name, l.market_source) AS source, COUNT(*) AS wonCount, ${REVENUE_EXPR} AS revenueAed
-       FROM crm_opportunities o
-       ${REVENUE_JOIN}
-       LEFT JOIN crm_source s ON s.id = CAST(l.market_source AS UNSIGNED)
-       WHERE ${wonConditions.join(' AND ')}
-       GROUP BY COALESCE(s.name, l.market_source)`,
-      { replacements, type: QueryTypes.SELECT }
-    ),
+    listCollections(from, to),
   ]);
 
-  const wonBySource = new Map(wonRows.map((r) => [r.source?.trim() || 'Unknown source', { count: n(r.wonCount), revenue: n(r.revenueAed) }]));
-  const sources = new Map<string, number>();
-  leadRows.forEach((r) => sources.set(r.source?.trim() || 'Unknown source', n(r.leadsCount)));
-  wonBySource.forEach((_, key) => { if (!sources.has(key)) sources.set(key, 0); });
+  const leadIds = [...new Set(collections.map((c) => c.leadId).filter(Boolean))];
+  const sources = leadIds.length
+    ? await sequelize.query<{ id: number; source: string | null }>(
+        `SELECT l.id, ${sourceName} AS source FROM crm_forum_leads l ${sourceJoin} WHERE l.id IN (:leadIds)`,
+        { replacements: { leadIds }, type: QueryTypes.SELECT },
+      )
+    : [];
+  const sourceByLead = new Map(sources.map((s) => [Number(s.id), s.source]));
 
-  return Array.from(sources.entries())
-    .map(([source, leadsCount]) => {
-      const won = wonBySource.get(source) || { count: 0, revenue: 0 };
-      const revenueAed = round2(won.revenue);
-      return {
-        source,
-        leadsCount,
-        wonCount: won.count,
-        revenueAed,
-        avgSaleAed: won.count > 0 ? round2(revenueAed / won.count) : 0,
-        conversionRate: leadsCount > 0 ? round2((won.count / leadsCount) * 100) : 0,
-      };
-    })
+  const inScope = (branchId: number | null, counselorId: number | null) =>
+    (!params.branchId || Number(branchId) === params.branchId)
+    && (!params.counselorId || Number(counselorId) === params.counselorId);
+
+  return {
+    periods,
+    leads: rows
+      .filter((l) => inScope(l.branchId, l.counselorId))
+      .map((l) => ({ ...l, converted: isConvertedLead(l.status, l.opportunityStatus, l.paid) })),
+    money: collections
+      .filter((c) => c.verified && inScope(c.branchId, c.employeeId))
+      .map((c) => ({ ...c, source: sourceByLead.get(Number(c.leadId)) ?? null })),
+  };
+}
+
+/** Totals for one slice of leads and payments. */
+function figures(leads: Lead[], money: Money[]) {
+  const leadsCount = leads.length;
+  const wonCount = leads.filter((l) => l.converted).length;
+  const revenueAed = round2(money.reduce((sum, m) => sum + m.amount, 0));
+  const payingClients = new Set(money.map((m) => m.leadId)).size;
+  return {
+    leadsCount,
+    wonCount,
+    revenueAed,
+    avgSaleAed: payingClients ? round2(revenueAed / payingClients) : 0,
+    conversionRate: leadsCount ? round2((wonCount / leadsCount) * 100) : 0,
+  };
+}
+
+function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const k = key(item);
+    const group = groups.get(k);
+    if (group) group.push(item);
+    else groups.set(k, [item]);
+  }
+  return groups;
+}
+
+export function monthlyTrend({ periods, leads, money }: SalesData): MonthlyPoint[] {
+  return periods.map((period) => {
+    const within = (day: string) => day >= period.startDate && day <= period.endDate;
+    return {
+      month: period.key,
+      monthLabel: new Date(`${period.key}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }),
+      ...figures(leads.filter((l) => within(l.day)), money.filter((m) => within(m.day))),
+    };
+  });
+}
+
+function breakdown(labels: Array<string | null>, fallback: string): BreakdownRow[] {
+  return [...groupBy(labels, (l) => l?.trim() || fallback).entries()]
+    .map(([label, items]) => ({ label, count: items.length, percent: round2((items.length / labels.length) * 100) }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export const leadStatusBreakdown = ({ leads }: SalesData) => breakdown(leads.map((l) => l.status), 'No status');
+export const leadSourceBreakdown = ({ leads }: SalesData) => breakdown(leads.map((l) => l.source), 'Unknown source');
+
+export function sourcePerformance({ leads, money }: SalesData): SourcePerformanceRow[] {
+  const name = (value: string | null) => value?.trim() || 'Unknown source';
+  const leadsBy = groupBy(leads, (l) => name(l.source));
+  const moneyBy = groupBy(money, (m) => name(m.source));
+  return [...new Set([...leadsBy.keys(), ...moneyBy.keys()])]
+    .map((source) => ({ source, ...figures(leadsBy.get(source) || [], moneyBy.get(source) || []) }))
+    .sort((a, b) => b.revenueAed - a.revenueAed || b.leadsCount - a.leadsCount);
+}
+
+export async function branchPerformance({ leads, money }: SalesData): Promise<EntityPerformanceRow[]> {
+  const branches = await sequelize.query<{ id: number; name: string; manager: string | null }>(
+    `SELECT b.id, b.branch AS name,
+       (SELECT e.name FROM crm_employee e JOIN crm_role r ON r.id = e.role
+        WHERE r.name IN ('Team Leader', 'Area Manager') AND e.branch = b.id AND e.status = 1 LIMIT 1) AS manager
+     FROM crm_branch b WHERE b.status = 1`,
+    { type: QueryTypes.SELECT },
+  );
+  const leadsBy = groupBy(leads, (l) => String(l.branchId));
+  const moneyBy = groupBy(money, (m) => String(m.branchId));
+  return branches
+    .map((b) => ({
+      id: b.id,
+      name: b.name,
+      branchManagerName: b.manager || 'Unassigned',
+      ...figures(leadsBy.get(String(b.id)) || [], moneyBy.get(String(b.id)) || []),
+    }))
+    .sort((a, b) => b.revenueAed - a.revenueAed || b.leadsCount - a.leadsCount);
+}
+
+/** Only people with at least one lead or payment in the window. Includes leavers, so totals add up. */
+export async function counselorPerformance({ leads, money }: SalesData): Promise<EntityPerformanceRow[]> {
+  const leadsBy = groupBy(leads, (l) => String(l.counselorId || 0));
+  const moneyBy = groupBy(money, (m) => String(m.employeeId || 0));
+  const ids = [...new Set([...leadsBy.keys(), ...moneyBy.keys()])].map(Number).filter(Boolean);
+  if (!ids.length) return [];
+  const people = await sequelize.query<{ id: number; name: string; branchId: number | null; branchName: string | null }>(
+    `SELECT e.id, e.name, e.branch AS branchId, b.branch AS branchName
+     FROM crm_employee e LEFT JOIN crm_branch b ON b.id = e.branch WHERE e.id IN (:ids)`,
+    { replacements: { ids }, type: QueryTypes.SELECT },
+  );
+  return people
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      branchId: p.branchId,
+      branchName: p.branchName || 'N/A',
+      ...figures(leadsBy.get(String(p.id)) || [], moneyBy.get(String(p.id)) || []),
+    }))
     .sort((a, b) => b.revenueAed - a.revenueAed || b.leadsCount - a.leadsCount);
 }

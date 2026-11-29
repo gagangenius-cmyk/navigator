@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { convertedLeadIds } from '@/lib/convertedLeads';
 import { CrmcForumLeads } from '@/models';
 import { Op } from 'sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
@@ -87,7 +88,7 @@ export async function GET(request: NextRequest) {
         };
     }
 
-    let whereClause: any = {
+    const whereClause: any = {
       created: dateFilter
     };
 
@@ -120,6 +121,8 @@ export async function GET(request: NextRequest) {
     const statusMap = new Map<string, any>();
     const priorityMap = new Map<string, any>();
     
+    const converted = await convertedLeadIds(leads.map(lead => Number(lead.id)));
+
     leads.forEach(lead => {
       const leadData = lead.toJSON();
       const createdDate = new Date(leadData.created);
@@ -140,8 +143,7 @@ export async function GET(request: NextRequest) {
         totalConversionTime: 0
       };
       
-      const isConverted = ['converted', 'retained', 'client'].includes(String(leadData.status || '').toLowerCase()) ||
-        String(leadData.opportunity_status || '').toLowerCase() === 'won';
+      const isConverted = converted.has(Number(leadData.id));
       const newCount = currentSource.count + 1;
       const newConvertedCount = currentSource.convertedCount + (isConverted ? 1 : 0);
       const newTotalConversionTime = currentSource.totalConversionTime + (conversionTime || 0);

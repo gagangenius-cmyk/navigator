@@ -4,6 +4,8 @@ import { QueryTypes } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
 import { isBranchManagerOrCeo, isCeo, isCeoOrDirectorOfSales } from '@/lib/roleChecks';
+import { isConvertedLead } from '@/lib/leadConversion';
+import { listCollections } from '@/lib/collections';
 
 interface ReportRequest {
   config: {
@@ -13,6 +15,8 @@ interface ReportRequest {
     startDate: string;
     endDate: string;
     counselors: number[];
+    /** Collected = money received between the dates (any lead), not money from the leads received then. */
+    collectedInPeriod?: boolean;
     includeCharts: boolean;
     includeDetails: boolean;
     includeTrends: boolean;
@@ -36,6 +40,7 @@ interface ReportData {
     totalRevenue: number;
     totalConverted: number;
     totalContractValue: number;
+    totalPending: number;
     avgConversionRate: number;
     avgResponseTime: number;
     period: string;
@@ -101,8 +106,6 @@ interface ReportData {
   }>;
 }
 
-const CONVERTED_STATUSES = ['converted', 'retained', 'client', 'enrolled', 'agreement_generated', 'partially_paid', 'fully_paid'];
-
 const generateLiveReportData = async (request: ReportRequest, auth: any): Promise<ReportData> => {
   const startDate = request.config.startDate || dubaiToday(-30);
   const endDate = request.config.endDate || dubaiToday();
@@ -137,7 +140,7 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
       e.name as counselorName, e.role as counselorRole
     FROM crm_forum_leads l
     LEFT JOIN crm_employee e ON l.assignTo = e.id
-    WHERE DATE(COALESCE(l.created, l.regdate)) BETWEEN ? AND ?
+    WHERE DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) BETWEEN ? AND ?
     ${branchClause}
     ${counselorFilter}
     ORDER BY COALESCE(l.created, l.regdate) DESC
@@ -170,7 +173,7 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
       COALESCE(CAST(e.role AS CHAR), 'Counselor') as role
     FROM crm_forum_leads l
     LEFT JOIN crm_employee e ON l.assignTo = e.id
-    WHERE DATE(COALESCE(l.created, l.regdate)) BETWEEN ? AND ?
+    WHERE DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) BETWEEN ? AND ?
     ${branchClause}
     ${counselorFilter}
   `, {
@@ -178,21 +181,45 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
     type: QueryTypes.SELECT
   });
 
-  // A lead is converted once it has signed or paid. Most real clients sit at
-  // agreement_generated and never reach "retained"/"won".
-  const isConverted = (lead: any) => {
-    const status = String(lead.status || '').toLowerCase();
-    return CONVERTED_STATUSES.includes(status)
-      || String(lead.opportunity_status || '').toLowerCase() === 'won'
-      || Number(lead.collected || 0) > 0;
-  };
+  const isConverted = (lead: any) => isConvertedLead(lead.status, lead.opportunity_status, lead.collected);
   const sumCollected = (list: any[]) => list.reduce((sum: number, lead: any) => sum + Number(lead.collected || 0), 0);
   const sumContractValue = (list: any[]) => list.filter(isConverted).reduce((sum: number, lead: any) => sum + Number(lead.contractValue || 0), 0);
+
+  // For a sales period, "collected" is the money received between the dates, whenever
+  // the lead arrived - the same figure targets use. Scope matches the lead query.
+  let collectedByEmployee: Map<number, number> | null = null;
+  let pendingTotal = 0;
+  if (request.config.collectedInPeriod) {
+    const branchOnly = branchClause ? Number(auth.branch || 0) : null;
+    const payments = (await listCollections(startDate, endDate)).filter((p) =>
+      (branchOnly === null || Number(p.branchId) === branchOnly)
+      && (!counselorIds.length || counselorIds.includes(Number(p.employeeId))));
+    collectedByEmployee = new Map();
+    for (const payment of payments) {
+      const id = Number(payment.employeeId || 0);
+      if (!payment.verified) { pendingTotal += payment.amount; continue; }
+      collectedByEmployee.set(id, (collectedByEmployee.get(id) || 0) + payment.amount);
+    }
+    // Someone can collect money in a period without receiving a new lead in it.
+    const missing = [...collectedByEmployee.keys()].filter((id) => !employees.some((e: any) => Number(e.counselorId) === id));
+    if (missing.length) {
+      const extra = await sequelize.query<any>(
+        'SELECT id AS counselorId, name, CAST(role AS CHAR) AS role FROM crm_employee WHERE id IN (:missing)',
+        { replacements: { missing }, type: QueryTypes.SELECT },
+      );
+      employees.push(...extra);
+      for (const id of missing.filter((m) => !extra.some((e: any) => Number(e.counselorId) === m))) {
+        employees.push({ counselorId: id, name: 'Unassigned', role: 'Counselor' });
+      }
+    }
+  }
 
   const performance = employees.map((employee: any) => {
     const employeeLeads = leads.filter((lead: any) => Number(lead.assignTo || 0) === Number(employee.counselorId));
     const convertedLeads = employeeLeads.filter(isConverted).length;
-    const totalRevenue = sumCollected(employeeLeads);
+    const totalRevenue = collectedByEmployee
+      ? collectedByEmployee.get(Number(employee.counselorId)) || 0
+      : sumCollected(employeeLeads);
     const totalLeads = employeeLeads.length;
     const conversionRate = totalLeads > 0 ? (convertedLeads / totalLeads) * 100 : 0;
 
@@ -258,7 +285,9 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
 
   const totalLeads = leads.length;
   const totalConverted = leads.filter(isConverted).length;
-  const totalRevenue = sumCollected(leads);
+  const totalRevenue = collectedByEmployee
+    ? [...collectedByEmployee.values()].reduce((sum, value) => sum + value, 0)
+    : sumCollected(leads);
 
   return {
     summary: {
@@ -267,6 +296,7 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
       totalRevenue,
       totalConverted,
       totalContractValue: sumContractValue(leads),
+      totalPending: pendingTotal,
       avgConversionRate: totalLeads > 0 ? (totalConverted / totalLeads) * 100 : 0,
       avgResponseTime: 0,
       period: `${new Date(startDate).toLocaleDateString()} - ${new Date(endDate).toLocaleDateString()}`,

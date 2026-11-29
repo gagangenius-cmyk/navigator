@@ -80,6 +80,8 @@ export function verifyToken(token: string): User | null {
     // a token minted for a narrow purpose would authenticate as a full session
     // on any route that doesn't itself re-check `purpose`.
     if (decoded.purpose) return null
+    // A client-portal token is signed with the same secret but is not a staff session.
+    if ((decoded as { principalType?: string }).principalType === 'client') return null
     return decoded
   } catch {
     return null

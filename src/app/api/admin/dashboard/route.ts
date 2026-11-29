@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { convertedLeadSql } from '@/lib/leadConversion';
+import { recentPeriods } from '@/lib/salesPeriods';
 import { dubaiToday } from '@/lib/dubaiDate';
 import { QueryTypes } from 'sequelize';
 import { unstable_cache } from 'next/cache';
@@ -116,8 +118,7 @@ async function computeDashboardData(
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) = :today THEN 1 ELSE 0 END) AS todayLeads,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) >= :weekAgo THEN 1 ELSE 0 END) AS weekLeads,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) >= :monthAgo THEN 1 ELSE 0 END) AS monthLeads,
-      SUM(CASE WHEN LOWER(COALESCE(l.status, '')) IN ('converted', 'retained', 'client', 'enrolled')
-             OR LOWER(COALESCE(l.opportunity_status, '')) = 'won' THEN 1 ELSE 0 END) AS convertedLeads,
+      SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS convertedLeads,
       -- Leads with a REAL open follow-up due today or earlier. This used to read the
       -- lead's own followup/followupstat columns, but those are auto-filled with the
       -- creation time and followupstat = 0 on every new lead, so the tile counted every
@@ -180,23 +181,22 @@ async function computeDashboardData(
     WHERE 1=1 ${apptEmployeeFilter} ${apptBranchFilter}
   `, { replacements: apptReplacements, type: QueryTypes.SELECT });
 
-  // ── Month-over-month trend (this month vs last month, same scope as above) ─
-  // Month boundaries of the UAE calendar.
-  const [uaeYear, uaeMonth] = dubaiToday().split('-').map(Number);
-  const monthDay = (monthIndex: number, day: number) => new Date(Date.UTC(uaeYear, monthIndex, day)).toISOString().slice(0, 10);
-  const thisMonthStart = monthDay(uaeMonth - 1, 1);
-  const lastMonthStart = monthDay(uaeMonth - 2, 1);
-  const lastMonthEnd = monthDay(uaeMonth - 1, 0);
+  // ── Trend: this sales period vs the previous one, same scope as above ─
+  // Boundaries of the sales month (UAE days).
+  const [previousPeriod, currentPeriod] = await recentPeriods(2);
+  const thisMonthStart = currentPeriod.startDate;
+  const lastMonthStart = previousPeriod.startDate;
+  const lastMonthEnd = previousPeriod.endDate;
 
   const [leadTrendStats] = await sequelize.query<any>(`
     SELECT
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) >= :thisMonthStart THEN 1 ELSE 0 END) AS thisMonthLeads,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) >= :thisMonthStart
-             AND (LOWER(COALESCE(l.status, '')) IN ('converted','retained','client','enrolled') OR LOWER(COALESCE(l.opportunity_status, '')) = 'won')
+             AND ${convertedLeadSql('l')}
            THEN 1 ELSE 0 END) AS thisMonthConverted,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) BETWEEN :lastMonthStart AND :lastMonthEnd THEN 1 ELSE 0 END) AS lastMonthLeads,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) BETWEEN :lastMonthStart AND :lastMonthEnd
-             AND (LOWER(COALESCE(l.status, '')) IN ('converted','retained','client','enrolled') OR LOWER(COALESCE(l.opportunity_status, '')) = 'won')
+             AND ${convertedLeadSql('l')}
            THEN 1 ELSE 0 END) AS lastMonthConverted
     FROM crm_forum_leads l
     ${roleOnlyWhere}
@@ -382,8 +382,7 @@ async function computeDashboardData(
     SELECT
       COALESCE(b.branch, 'Unassigned') AS branch,
       COUNT(l.id) AS leads,
-      SUM(CASE WHEN LOWER(COALESCE(l.status, '')) IN ('converted','retained','client','enrolled')
-            OR LOWER(COALESCE(l.opportunity_status, '')) = 'won' THEN 1 ELSE 0 END) AS converted
+      SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted
     FROM crm_forum_leads l
     LEFT JOIN crm_branch b ON l.branch = b.id
     ${leadWhere}
@@ -398,8 +397,7 @@ async function computeDashboardData(
       e.id AS id,
       COALESCE(e.name, 'Unassigned') AS name,
       COUNT(l.id) AS leads,
-      SUM(CASE WHEN LOWER(COALESCE(l.status, '')) IN ('converted','retained','client','enrolled')
-            OR LOWER(COALESCE(l.opportunity_status, '')) = 'won' THEN 1 ELSE 0 END) AS converted
+      SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted
     FROM crm_forum_leads l
     LEFT JOIN crm_employee e ON l.assignTo = e.id
     ${leadWhere}

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
 import { cancelTarget, getTarget, listPeople, targetHistory, updateTarget, TargetError } from '@/lib/salesTargets';
-import { canModifyTarget, validateTargetValues, visibleOwnerIds } from '@/lib/targetPolicy';
+import { canModifyTarget, visibleOwnerIds } from '@/lib/targetPolicy';
+import { readTargetInput } from '@/lib/targetDates';
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -34,7 +35,7 @@ export async function PATCH(request: NextRequest, { params }: Context) {
       return NextResponse.json({ error: 'You cannot change this target' }, { status: 403 });
     }
     if (target.status !== 'active') return NextResponse.json({ error: 'A cancelled target cannot be changed' }, { status: 409 });
-    const checked = validateTargetValues(await request.json().catch(() => ({})));
+    const checked = await readTargetInput(await request.json().catch(() => ({})));
     if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 });
     return NextResponse.json({ target: await updateTarget(auth.id, target, checked.values) });
   } catch (error) {

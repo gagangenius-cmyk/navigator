@@ -15,6 +15,7 @@ interface Totals {
 interface Overview {
   scope: 'all' | 'branch' | 'own';
   month: string;
+  salesPeriod: { startDate: string; endDate: string };
   canViewPnl: boolean;
   totals: Totals[];
   dueList: Array<{ opportunityId: number; leadId: number; client: string; counselor: string | null; currency: string; dueDate: string; remaining: number; installment: string; overdue: boolean }>;
@@ -89,9 +90,9 @@ export default function CollectionsOverview() {
           {groups.length > 1 && <h3 className="text-sm font-semibold text-slate-700">{t.currency}</h3>}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <Tile label="Payment received this month" value={money(t.currency, t.receivedMonth)} tone="text-green-700"
+            <Tile label={`Payment received ${formatDueDate(data.salesPeriod.startDate)} – ${formatDueDate(data.salesPeriod.endDate)}`} value={money(t.currency, t.receivedMonth)} tone="text-green-700"
               hint={`Verified ${money(t.currency, t.receivedMonthVerified)} · awaiting Accounts ${money(t.currency, t.receivedMonthPending)}`} />
-            <Tile label="Received today" value={money(t.currency, t.receivedToday)} hint={`Last month ${money(t.currency, t.receivedLastMonth)}`} />
+            <Tile label="Received today" value={money(t.currency, t.receivedToday)} hint={`Previous sales period ${money(t.currency, t.receivedLastMonth)}`} />
             <Tile label="Balance for this month" value={money(t.currency, t.outstandingMonth)} tone="text-amber-700"
               hint={t.noDate > 0 ? `${money(t.currency, t.noDate)} has no due date` : 'Still to collect on dues this month'} />
             <Tile label="Overdue" value={money(t.currency, t.overdue)} tone={t.overdue > 0 ? 'text-red-600' : 'text-slate-900'} hint="Past due date, unpaid" />

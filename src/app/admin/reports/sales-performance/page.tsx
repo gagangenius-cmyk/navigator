@@ -262,7 +262,7 @@ export default function SalesPerformanceReportPage() {
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Sales Performance Report</h1>
           <p className="text-gray-600 mt-1">
-            {scope === 'full' ? 'Company-wide sales trend and team performance' : scope === 'branch' ? 'Your branch\'s sales trend and team performance' : 'Your own sales trend'}
+            {scope === 'full' ? 'Company-wide sales trend and team performance' : scope === 'branch' ? 'Your branch\'s sales trend and team performance' : 'Your own sales trend'}. Months are sales months; revenue is verified money received.
           </p>
         </div>
       </div>
@@ -278,9 +278,9 @@ export default function SalesPerformanceReportPage() {
               onChange={(e) => setMonths(Number(e.target.value))}
               className="border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              <option value={3}>Last 3 months</option>
-              <option value={6}>Last 6 months</option>
-              <option value={12}>Last 12 months</option>
+              <option value={3}>Last 3 sales months</option>
+              <option value={6}>Last 6 sales months</option>
+              <option value={12}>Last 12 sales months</option>
             </select>
           </div>
           {scope === 'full' && (
@@ -327,13 +327,13 @@ export default function SalesPerformanceReportPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <KpiCard
                 icon={DollarSign}
-                label="This Month Sales"
+                label="Collected This Sales Month"
                 value={fmtAed(momComparison.thisMonth.revenueAed)}
                 delta={<DeltaBadge value={momComparison.salesChangePct} />}
               />
               <KpiCard
                 icon={Users}
-                label="This Month Leads"
+                label="Leads This Sales Month"
                 value={String(momComparison.thisMonth.leadsCount)}
                 delta={<DeltaBadge value={momComparison.leadsChangePct} />}
               />
@@ -345,7 +345,7 @@ export default function SalesPerformanceReportPage() {
               />
               <KpiCard
                 icon={Award}
-                label="Avg Sale Value"
+                label="Avg per Paying Client"
                 value={fmtAed(momComparison.thisMonth.avgSaleAed)}
                 delta={<DeltaBadge value={momComparison.avgSaleChangePct} />}
               />

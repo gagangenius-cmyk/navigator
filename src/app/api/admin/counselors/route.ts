@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { convertedLeadSql } from '@/lib/leadConversion';
 import { dubaiToday } from '@/lib/dubaiDate';
 import { QueryTypes } from 'sequelize';
 import { sequelize, connectDB } from '@/lib/sequelize';
@@ -58,8 +59,7 @@ export async function GET(request: NextRequest) {
         COALESCE(e.doj,'') AS doj,
         COALESCE(e.wfh,0) AS wfh,
         COUNT(DISTINCT l.id) AS total_leads,
-        SUM(CASE WHEN l.status IN ('Converted','converted','Retained','retained','Client','client')
-             OR l.opportunity_status='won' THEN 1 ELSE 0 END) AS converted_leads,
+        SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted_leads,
         (SELECT COUNT(*) FROM appointments a WHERE a.counsilorid=e.id AND DATE(a.date)=:today) AS today_appts,
         (SELECT COUNT(*) FROM crm_follow_up_reminders fu WHERE fu.user_id=e.id
            AND DATE(fu.reminder_date) <= :today AND (fu.status IS NULL OR fu.status IN ('pending', 'rescheduled'))) AS pending_followups

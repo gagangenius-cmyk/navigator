@@ -1,6 +1,7 @@
 'use client';
 
 import { SearchableSelect } from '@/components/ui/searchable-select';
+import { toLocalDateString } from '@/lib/dubaiDate';
 import { useState, useEffect } from 'react';
 import {
   BarChart3, Download, Filter, Search, Calendar,
@@ -70,8 +71,8 @@ export default function ReportsPage() {
     if (dateRange === 'quarter') start.setMonth(end.getMonth() - 3);
     if (dateRange === 'year') start.setFullYear(end.getFullYear() - 1);
     return {
-      startDate: start.toISOString().split('T')[0],
-      endDate: end.toISOString().split('T')[0]
+      startDate: toLocalDateString(start),
+      endDate: toLocalDateString(end)
     };
   };
 

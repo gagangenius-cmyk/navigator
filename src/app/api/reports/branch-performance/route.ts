@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { recentPeriods } from '@/lib/salesPeriods';
+import { convertedLeadIds } from '@/lib/convertedLeads';
 import { CrmBranch, CrmcForumLeads, CrmEmployee, CrmRegion, CrmRole, BranchTarget } from '@/models';
 import { Op, QueryTypes } from 'sequelize';
 import { unstable_cache } from 'next/cache';
@@ -42,7 +44,8 @@ async function computeBranchPerformanceData(
         startDate = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
         break;
       default: // month
-        startDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+        // The running sales month.
+        startDate = new Date(`${(await recentPeriods(1))[0].startDate}T00:00:00Z`);
     }
 
     // "Branch Performance" is inherently a cross-branch comparison view -
@@ -124,6 +127,7 @@ async function computeBranchPerformanceData(
       ]
     });
     const leadData = toPlainArray(leads);
+    const converted = await convertedLeadIds(leadData.map((lead: any) => Number(lead.id)));
 
     // Revenue/paid must be attributed to each CONTRACT's own branch, not the
     // lead's home branch - a contract added via the express "Add Contract"
@@ -225,10 +229,7 @@ async function computeBranchPerformanceData(
       const branchEmployees = employees.filter(emp => emp.branch === branch.id);
       
       const totalLeads = branchLeads.length;
-      const convertedLeads = branchLeads.filter(lead => {
-        const status = String(lead.status || '').toLowerCase();
-        return ['converted', 'retained', 'client'].includes(status) || String((lead as any).opportunity_status || '').toLowerCase() === 'won';
-      }).length;
+      const convertedLeads = branchLeads.filter(lead => converted.has(Number(lead.id))).length;
       const conversionRate = totalLeads > 0 ? (convertedLeads / totalLeads) * 100 : 0;
       
       const branchMoney = branchMoneyMap.get(branch.id);

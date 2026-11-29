@@ -1,6 +1,7 @@
 'use client';
 
 import { SearchableSelect } from '@/components/ui/searchable-select';
+import { toLocalDateString } from '@/lib/dubaiDate';
 import { useState, useEffect } from 'react';
 import { uploadFileToBlob } from '@/lib/uploadToBlob';
 import {
@@ -179,7 +180,7 @@ export default function CalendarView() {
     setFormData({
       title: '',
       description: '',
-      date: currentDate.toISOString().split('T')[0],
+      date: toLocalDateString(currentDate),
       startTime: '09:00',
       endTime: '10:00',
       location: '',
@@ -300,7 +301,7 @@ export default function CalendarView() {
   };
 
   const getEventsForDate = (date: Date) => {
-    const dateStr = date.toISOString().split('T')[0];
+    const dateStr = toLocalDateString(date);
     return events.filter(event => {
       if (event.date !== dateStr) return false;
       if (filterType !== 'all' && event.type !== filterType) return false;

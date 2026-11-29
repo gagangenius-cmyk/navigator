@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { recentPeriods } from '@/lib/salesPeriods';
+import { convertedLeadSql } from '@/lib/leadConversion';
 import { QueryTypes } from 'sequelize';
 import { unstable_cache } from 'next/cache';
 import { sequelize, connectDB } from '@/lib/sequelize';
@@ -52,6 +54,8 @@ async function computeAnalyticsData(isBM: boolean, isCounselor: boolean, userBra
     case 'year':    startDate = new Date(now.getTime() - 365 * 86400000); break;
     default:        startDate = null;
   }
+  // "Month" is the sales month, like every other sales screen.
+  if (range === 'month') startDate = new Date(`${(await recentPeriods(1))[0].startDate}T00:00:00Z`);
 
   let dateStr = startDate ? startDate.toISOString().slice(0, 10) : null;
   let dateEnd: string | null = null;
@@ -90,10 +94,8 @@ async function computeAnalyticsData(isBM: boolean, isCounselor: boolean, userBra
       `SELECT
         COUNT(*) AS total,
         SUM(CASE WHEN l.status IN ('New','new') THEN 1 ELSE 0 END) AS new_leads,
-        SUM(CASE WHEN l.status NOT IN ('New','new','Converted','converted','Retained','retained','Client','client')
-             AND (l.opportunity_status IS NULL OR l.opportunity_status <> 'won') THEN 1 ELSE 0 END) AS active,
-        SUM(CASE WHEN l.status IN ('Converted','converted','Retained','retained','Client','client')
-             OR l.opportunity_status = 'won' THEN 1 ELSE 0 END) AS converted
+        SUM(CASE WHEN COALESCE(l.status, '') NOT IN ('New','new') AND NOT ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS active,
+        SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted
       FROM crm_forum_leads l
       WHERE 1=1 ${leadWhere} ${dateFilter}`,
       { replacements: rep, type: QueryTypes.SELECT }
@@ -116,8 +118,7 @@ async function computeAnalyticsData(isBM: boolean, isCounselor: boolean, userBra
     sequelize.query<{ status: string; count: number }>(
       `SELECT
         CASE
-          WHEN l.status IN ('Converted','converted','Retained','retained','Client','client')
-            OR l.opportunity_status = 'won' THEN 'Client'
+          WHEN ${convertedLeadSql('l')} THEN 'Client'
           WHEN l.status IN ('New','new') THEN 'New'
           WHEN l.status IS NULL OR l.status = '' THEN 'Unknown'
           ELSE l.status
@@ -135,8 +136,7 @@ async function computeAnalyticsData(isBM: boolean, isCounselor: boolean, userBra
       `SELECT
         DATE_FORMAT(l.regdate, '%Y-%m') AS month,
         COUNT(*) AS total,
-        SUM(CASE WHEN l.status IN ('Converted','converted','Retained','retained','Client','client')
-             OR l.opportunity_status = 'won' THEN 1 ELSE 0 END) AS converted
+        SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted
       FROM crm_forum_leads l
       WHERE l.regdate >= DATE_SUB(NOW(), INTERVAL 12 MONTH) ${leadWhere}
       GROUP BY month
@@ -169,8 +169,7 @@ async function computeAnalyticsData(isBM: boolean, isCounselor: boolean, userBra
         e.name,
         COALESCE(b.branch, 'N/A') AS branch_name,
         COUNT(l.id) AS total,
-        SUM(CASE WHEN l.status IN ('Converted','converted','Retained','retained','Client','client')
-             OR l.opportunity_status = 'won' THEN 1 ELSE 0 END) AS converted
+        SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted
       FROM crm_employee e
       LEFT JOIN crm_forum_leads l ON (l.assignTo = e.id OR l.Counsilor = e.id) ${dateFilter} ${leadWhere}
       LEFT JOIN crm_branch b ON b.id = e.branch
@@ -208,8 +207,7 @@ async function computeAnalyticsData(isBM: boolean, isCounselor: boolean, userBra
         b.branch AS name,
         COALESCE(r.name, 'N/A') AS region_name,
         COUNT(l.id) AS total,
-        SUM(CASE WHEN l.status IN ('Converted','converted','Retained','retained','Client','client')
-             OR l.opportunity_status = 'won' THEN 1 ELSE 0 END) AS converted
+        SUM(CASE WHEN ${convertedLeadSql('l')} THEN 1 ELSE 0 END) AS converted
       FROM crm_branch b
       LEFT JOIN crm_region r ON r.id = b.region
       LEFT JOIN crm_forum_leads l ON l.branch = b.id ${dateFilter} ${counselorJoinFilter}

@@ -3,7 +3,7 @@ import { QueryTypes } from 'sequelize';
 import { sequelize, connectDB } from '@/lib/sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
 import { resolveSalesReportScope } from '@/app/api/admin/accounts/sales-report/route';
-import { getMonthlyTrend, getBranchPerformance, getCounselorPerformance, getLeadStatusBreakdown, getLeadSourceBreakdown, getSourcePerformance } from '@/lib/salesPerformanceData';
+import { loadSalesData, monthlyTrend, branchPerformance as byBranch, counselorPerformance as byCounselor, leadStatusBreakdown as byStatus, leadSourceBreakdown as bySource, sourcePerformance as bySourcePerformance } from '@/lib/salesPerformanceData';
 
 let dbReady = false;
 const ensureDB = async () => { if (!dbReady) { await connectDB(); dbReady = true; } };
@@ -46,24 +46,27 @@ export async function GET(request: NextRequest) {
           { replacements: branchId ? { branchId } : {}, type: QueryTypes.SELECT }
         );
 
-    const [trend, branchList, counselorList, leadStatusBreakdown, leadSourceBreakdown, sourcePerformance] = await Promise.all([
-      getMonthlyTrend({ branchId, counselorId, months }),
+    const [data, branchList, counselorList] = await Promise.all([
+      loadSalesData({ branchId, counselorId, months }),
       branchListPromise,
       counselorListPromise,
-      getLeadStatusBreakdown({ branchId, counselorId, months }),
-      getLeadSourceBreakdown({ branchId, counselorId, months }),
-      getSourcePerformance({ branchId, counselorId, months }),
     ]);
+    const trend = monthlyTrend(data);
+    const leadStatusBreakdown = byStatus(data);
+    const leadSourceBreakdown = bySource(data);
+    const sourcePerformance = bySourcePerformance(data);
 
     // Branch/counselor breakdown tables are a company/branch-wide view — a
     // Counsellor scoped to "self" only sees their own trend numbers above,
     // not other people's breakdown rows.
-    const [branchPerformance, counselorPerformance] = scope.kind === 'self'
-      ? [[], []]
-      : await Promise.all([
-          scope.kind === 'full' && !branchId ? getBranchPerformance({ months }) : Promise.resolve([]),
-          getCounselorPerformance({ months, branchId }),
-        ]);
+    // The tables ignore the counselor filter, as before; branch scope still applies.
+    const tableData = scope.kind === 'self' ? null : counselorId ? await loadSalesData({ branchId, months }) : data;
+    const [branchPerformance, counselorPerformance] = tableData
+      ? await Promise.all([
+          scope.kind === 'full' && !branchId ? byBranch(tableData) : Promise.resolve([]),
+          byCounselor(tableData),
+        ])
+      : [[], []];
 
     const thisMonth = trend[trend.length - 1] || null;
     const lastMonth = trend[trend.length - 2] || null;
@@ -82,6 +85,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       scope: scope.kind,
       currency: 'AED',
+      periods: data.periods,
       trend,
       momComparison,
       branchPerformance,
