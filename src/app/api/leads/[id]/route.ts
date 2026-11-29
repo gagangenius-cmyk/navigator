@@ -524,6 +524,12 @@ export async function PUT(
       if (newAssignTo !== oldAssignTo) {
         updateFields.push('transfer_date = ?', 'transfer_time = ?', 'transfered = ?', 'transfered_by = ?');
         updateValues.push(dubaiDay(), dubaiTime(), 1, auth.id);
+        // Counsilor also grants access to the lead, so it has to move with the
+        // owner (same as bulk transfer) or the previous counselor keeps it.
+        if (newAssignTo !== null) {
+          updateFields.push('Counsilor = ?');
+          updateValues.push(newAssignTo);
+        }
         assignmentChange = { oldAssignTo, newAssignTo };
       }
     }

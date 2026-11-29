@@ -15,10 +15,11 @@ type PerformanceRow = {
   convertedLeads: number;
   conversionRate: number;
   totalRevenue: number;
+  contractValue: number;
   rank: number;
 };
 
-const emptySummary = { totalActivities: 0, totalCounselors: 0, totalRevenue: 0, avgConversionRate: 0 };
+const emptySummary = { totalActivities: 0, totalCounselors: 0, totalRevenue: 0, totalConverted: 0, totalContractValue: 0, avgConversionRate: 0 };
 
 export default function LeadPerformanceReportPage() {
   const { currencyCode } = useAuth();
@@ -81,6 +82,7 @@ export default function LeadPerformanceReportPage() {
       converted: (row) => row.convertedLeads,
       conversion: (row) => row.conversionRate,
       revenue: (row) => row.totalRevenue,
+      contract: (row) => row.contractValue,
     },
   );
 
@@ -90,14 +92,16 @@ export default function LeadPerformanceReportPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-3xl font-bold text-gray-900">Lead Performance</h1>
-        <p className="mt-1 text-gray-600">Counselor lead volume, conversions, and revenue.</p>
+        <p className="mt-1 text-gray-600">Leads received in the last 6 months. Converted = signed or paid. Collected = money received from those leads (incl. VAT).</p>
       </div>
       {error && <ReportLoadError message={error} />}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <Stat label="Leads" value={summary.totalActivities} />
         <Stat label="Counselors" value={summary.totalCounselors} />
-        <Stat label="Revenue" value={formatCurrency(summary.totalRevenue)} />
-        <Stat label="Avg conversion" value={`${Number(summary.avgConversionRate || 0).toFixed(1)}%`} />
+        <Stat label="Converted" value={summary.totalConverted} />
+        <Stat label="Collected" value={formatCurrency(summary.totalRevenue)} />
+        <Stat label="Contract value" value={formatCurrency(summary.totalContractValue)} />
+        <Stat label="Conversion rate" value={`${Number(summary.avgConversionRate || 0).toFixed(1)}%`} />
       </div>
       <div className="rounded-lg bg-white p-3 shadow">
         <SortButtonRow
@@ -107,7 +111,8 @@ export default function LeadPerformanceReportPage() {
             ['leads', 'Leads'],
             ['converted', 'Converted'],
             ['conversion', 'Conversion'],
-            ['revenue', 'Revenue'],
+            ['revenue', 'Collected'],
+            ['contract', 'Contract value'],
           ] as const}
           activeKey={rowSortKey}
           direction={rowSortDirection}
@@ -129,7 +134,8 @@ export default function LeadPerformanceReportPage() {
                 { label: 'Leads', value: row.totalLeads },
                 { label: 'Converted', value: row.convertedLeads },
                 { label: 'Conversion', value: `${Number(row.conversionRate || 0).toFixed(1)}%` },
-                { label: 'Revenue', value: formatCurrency(row.totalRevenue) },
+                { label: 'Collected', value: formatCurrency(row.totalRevenue) },
+                { label: 'Contract value', value: formatCurrency(row.contractValue) },
               ]}
             />
           ))}

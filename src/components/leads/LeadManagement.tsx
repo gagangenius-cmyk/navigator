@@ -13,7 +13,7 @@ import {
   Eye, CheckCircle, Clock,
   Target, X, Save, LayoutList, LayoutGrid, Briefcase, MessageSquare, Settings,
   Receipt, AlertCircle, Printer, Loader2, ChevronsLeft, ChevronsRight, ChevronLeft, ChevronRight, RotateCcw, ExternalLink, XCircle,
-  ClipboardCheck, Table2, Send, Sparkles, Flame, FilePlus2, TrendingUp
+  ClipboardCheck, Table2, Send, Sparkles, Flame, FilePlus2, UserRoundCog, TrendingUp
 } from 'lucide-react';
 import LeadKanbanSimple from './LeadKanbanSimple';
 import ConversationHistoryModal from '@/components/shared/ConversationHistoryModal';
@@ -2615,6 +2615,11 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
                               <RotateCcw className="h-4 w-4" />
                             </button>
                           )}
+                          {(activeTab === 'clients' || activeTab === 'opportunities') && isCeo(user) && (
+                            <button onClick={() => openAssignModal(lead)} className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-blue-50 text-blue-700 hover:bg-blue-100" title="Transfer to another counselor" aria-label="Transfer to another counselor">
+                              <UserRoundCog className="h-4 w-4" />
+                            </button>
+                          )}
                           {activeTab === 'clients' && isClientLead(lead) && (
                             <button onClick={() => handleOpenClientOpportunityFlow(lead)} className="inline-flex h-9 w-9 items-center justify-center rounded-md bg-amber-50 text-amber-700 hover:bg-amber-100" title="Edit opportunity flow">
                               <Settings className="h-4 w-4" />
@@ -2902,6 +2907,16 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
                             title="Start Opportunity Flow"
                           >
                             <Target className="w-4 h-4" />
+                          </button>
+                        )}
+                        {(activeTab === 'clients' || activeTab === 'opportunities') && isCeo(user) && (
+                          <button
+                            onClick={() => openAssignModal(lead)}
+                            className="text-blue-600 hover:text-blue-900"
+                            title="Transfer to another counselor"
+                            aria-label="Transfer to another counselor"
+                          >
+                            <UserRoundCog className="w-4 h-4" />
                           </button>
                         )}
                         {activeTab === 'clients' && isClientLead(lead) && (

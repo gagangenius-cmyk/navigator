@@ -54,6 +54,7 @@ type ClientListRow = {
   area: string | null;
   nationality: string | null;
   assignTo: number | null;
+  counselorName: string | null;
   branchName: string | null;
   branchAddress: string | null;
   branchEmail: string | null;
@@ -131,6 +132,7 @@ export async function GET(request: NextRequest) {
            ct.id AS contractId, ct.contract_number AS contractNumber, ct.pay_total AS contractPayTotal,
            ct.paid_yet AS contractPaidYet, ct.pay_balance AS contractPayBalance, ct.status AS contractStatus,
            l.fname, l.lname, l.email, l.phone, l.mobile, l.dob, l.address, l.area, l.nationality, l.assignTo,
+           (SELECT e.name FROM crm_employee e WHERE e.id = l.assignTo) AS counselorName,
            b.name AS branchName, b.address AS branchAddress, b.email AS branchEmail,
            b.mobile AS branchMobile, b.license_number AS branchLicenseNumber, b.vat_gst_percent AS branchVatGstPercent,
            b.abbrv AS branchAbbrv,
@@ -189,6 +191,7 @@ export async function GET(request: NextRequest) {
       status: 1,
       accept: 1,
       created: r.case_activated_at || new Date(0),
+      counselorName: r.counselorName || null,
       case_manager: r.assignTo || 0,
       backend_person: r.assignTo || 0,
       is_deleted: 0,

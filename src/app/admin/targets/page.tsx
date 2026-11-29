@@ -1,317 +1,322 @@
 'use client';
 
-import { localToday } from '@/lib/dubaiDate';
-import { useEffect, useMemo, useState } from 'react';
-import { Target, TrendingUp, Wallet, ChevronRight, X, Trash2 } from 'lucide-react';
-import { useAuth } from '@/contexts/AuthContext';
+import { useCallback, useEffect, useState } from 'react';
+import { History, Pencil, Plus, Target, Users, User, X, Ban } from 'lucide-react';
+import { dubaiToday } from '@/lib/dubaiDate';
+import type { TargetPace, TargetScope } from '@/lib/targetPolicy';
 
-type TargetType = 'new_leads' | 'collection';
-
-interface OrgEmployee {
+interface TargetRow {
   id: number;
-  name: string;
-  managerId: number | null;
-  branch: number | null;
-  roleId: number | null;
-  roleName: string | null;
-}
-
-interface EmployeeTarget {
-  id: number;
-  employeeId: number;
-  targetMonth: string;
-  targetType: TargetType;
-  meetingsTarget: number | null;
-  appointmentsTarget: number | null;
-  salesRevenueTarget: number | null;
-  collectionTarget: number | null;
+  scope: TargetScope;
+  ownerId: number;
+  ownerName: string;
+  createdByName: string;
+  startDate: string;
+  endDate: string;
+  amount: number;
   notes: string | null;
+  status: 'active' | 'cancelled';
+  teamSize: number | null;
+  achieved: number;
+  pending: number;
+  allocated: number | null;
+  canModify: boolean;
+  pace: TargetPace;
+  expected: number;
+  daysLeft: number;
 }
 
-interface TargetProgress {
-  meetingsActual: number;
-  appointmentsActual: number;
-  salesRevenueActual: number;
-  collectionActual: number;
+interface Person { id: number; name: string; roleName: string | null }
+interface HistoryRow { id: number; action: string; actorName: string; createdAt: string; beforeValues: unknown; afterValues: unknown }
+type Period = 'current' | 'upcoming' | 'past' | 'all';
+interface Form { id: number | null; scope: TargetScope; ownerId: string; startDate: string; endDate: string; amount: string; notes: string }
+
+const money = (value: number) => `AED ${Math.round(value).toLocaleString('en-US')}`;
+const day = (value: string) => new Date(`${value}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+const PACE: Record<TargetPace, { label: string; badge: string; bar: string }> = {
+  achieved: { label: 'Achieved', badge: 'bg-emerald-100 text-emerald-800', bar: 'bg-emerald-600' },
+  on_track: { label: 'On track', badge: 'bg-blue-100 text-blue-800', bar: 'bg-blue-600' },
+  behind: { label: 'Behind', badge: 'bg-amber-100 text-amber-800', bar: 'bg-amber-500' },
+  missed: { label: 'Missed', badge: 'bg-red-100 text-red-800', bar: 'bg-red-500' },
+  upcoming: { label: 'Upcoming', badge: 'bg-gray-100 text-gray-700', bar: 'bg-gray-400' },
+};
+
+/** First and last day of the month (or quarter) `offset` months from today. */
+function presetRange(months: number, offset: number) {
+  const [year, month] = dubaiToday().split('-').map(Number);
+  const startMonth = (months === 3 ? Math.floor((month - 1) / 3) * 3 : month - 1) + offset;
+  const iso = (date: Date) => date.toISOString().slice(0, 10);
+  return {
+    startDate: iso(new Date(Date.UTC(year, startMonth, 1))),
+    endDate: iso(new Date(Date.UTC(year, startMonth + months, 0))),
+  };
 }
 
-const thisMonth = () => localToday().slice(0, 7);
-
-function ProgressBar({ actual, target, label }: { actual: number; target: number | null; label: string }) {
-  if (target === null || target === 0) return null;
-  const pct = Math.min(100, Math.round((actual / target) * 100));
-  return (
-    <div className="mb-2">
-      <div className="mb-1 flex justify-between text-xs text-[var(--dmc-muted)]">
-        <span>{label}</span>
-        <span>{actual.toLocaleString()} / {target.toLocaleString()} ({pct}%)</span>
-      </div>
-      <div className="h-2 rounded-full bg-slate-100">
-        <div
-          className="h-2 rounded-full bg-gradient-to-r from-[var(--dmc-green)] to-[var(--dmc-gold)]"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-    </div>
-  );
+async function api(url: string, init?: RequestInit) {
+  const res = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json' } });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
+  return json;
 }
 
 export default function TargetsPage() {
-  const { user } = useAuth();
-  const [employees, setEmployees] = useState<OrgEmployee[]>([]);
-  const [targets, setTargets] = useState<EmployeeTarget[]>([]);
+  const [targets, setTargets] = useState<TargetRow[]>([]);
+  const [assignable, setAssignable] = useState<{ team: Person[]; individual: Person[] }>({ team: [], individual: [] });
+  const [period, setPeriod] = useState<Period>('current');
+  const [showCancelled, setShowCancelled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-
-  // Cascading drill-down path: an array of selected employee ids, root to leaf.
-  const [path, setPath] = useState<number[]>([]);
-  const [month, setMonth] = useState(thisMonth());
-  const [targetType, setTargetType] = useState<TargetType>('new_leads');
-  const [form, setForm] = useState({ meetings: '', appointments: '', salesRevenue: '', collection: '', notes: '' });
+  const [form, setForm] = useState<Form | null>(null);
+  const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [progress, setProgress] = useState<TargetProgress | null>(null);
+  const [history, setHistory] = useState<{ target: TargetRow; rows: HistoryRow[] } | null>(null);
 
-  const load = async () => {
-    setLoading(true); setError('');
+  const load = useCallback(async () => {
     try {
-      const [hierarchyRes, targetsRes] = await Promise.all([
-        fetch('/api/targets/hierarchy'),
-        fetch(`/api/targets?month=${month}`),
-      ]);
-      const hierarchyJson = await hierarchyRes.json();
-      const targetsJson = await targetsRes.json();
-      if (!hierarchyRes.ok || !hierarchyJson.success) throw new Error(hierarchyJson.error || 'Failed to load org hierarchy');
-      if (!targetsRes.ok || !targetsJson.success) throw new Error(targetsJson.error || 'Failed to load targets');
-      setEmployees(hierarchyJson.employees || []);
-      setTargets(targetsJson.targets || []);
+      const json = await api(`/api/targets${showCancelled ? '?includeCancelled=1' : ''}`);
+      setTargets(json.targets);
+      setAssignable(json.assignable);
+      setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load');
-    } finally { setLoading(false); }
+      setError(err instanceof Error ? err.message : 'Failed to load targets');
+    } finally {
+      setLoading(false);
+    }
+  }, [showCancelled]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const today = dubaiToday();
+  const visible = targets.filter((t) =>
+    period === 'all' ? true
+      : period === 'current' ? t.startDate <= today && t.endDate >= today
+      : period === 'upcoming' ? t.startDate > today
+      : t.endDate < today);
+  const teams = visible.filter((t) => t.scope === 'team');
+  const individuals = visible.filter((t) => t.scope === 'individual');
+  // Team and counselor targets describe the same money, so total one level only.
+  const headline = (individuals.length ? individuals : teams).filter((t) => t.status === 'active');
+  const total = (key: 'amount' | 'achieved' | 'pending') => headline.reduce((sum, t) => sum + t[key], 0);
+  const canCreate = assignable.team.length > 0 || assignable.individual.length > 0;
+
+  const openCreate = () => {
+    setFormError('');
+    setForm({ id: null, scope: assignable.team.length ? 'team' : 'individual', ownerId: '', ...presetRange(1, 0), amount: '', notes: '' });
+  };
+  const openEdit = (t: TargetRow) => {
+    setFormError('');
+    setForm({ id: t.id, scope: t.scope, ownerId: String(t.ownerId), startDate: t.startDate, endDate: t.endDate, amount: String(t.amount), notes: t.notes || '' });
   };
 
-  useEffect(() => { load();   }, [month]);
-
-  const topLevel = useMemo(() => employees.filter((e) => e.managerId === null), [employees]);
-  const childrenOf = (id: number) => employees.filter((e) => e.managerId === id);
-
-  const selectedEmployee = path.length > 0 ? employees.find((e) => e.id === path[path.length - 1]) : null;
-  const isLeaf = selectedEmployee ? childrenOf(selectedEmployee.id).length === 0 : false;
-
-  const existingTarget = selectedEmployee
-    ? targets.find((t) => t.employeeId === selectedEmployee.id && t.targetType === targetType)
-    : undefined;
-
-  useEffect(() => {
-    setForm({
-      meetings: existingTarget?.meetingsTarget?.toString() || '',
-      appointments: existingTarget?.appointmentsTarget?.toString() || '',
-      salesRevenue: existingTarget?.salesRevenueTarget?.toString() || '',
-      collection: existingTarget?.collectionTarget?.toString() || '',
-      notes: existingTarget?.notes || '',
-    });
-  }, [existingTarget?.id, targetType, selectedEmployee?.id]);
-
-  useEffect(() => {
-    if (!selectedEmployee) { setProgress(null); return; }
-    fetch(`/api/targets/progress?employeeId=${selectedEmployee.id}&month=${month}`)
-      .then((r) => r.json())
-      .then((j) => setProgress(j.success ? j.progress : null))
-      .catch(() => setProgress(null));
-  }, [selectedEmployee?.id, month]);
-
-  const pickAt = (level: number, id: number) => {
-    setPath((current) => [...current.slice(0, level), id]);
-  };
-
-  const save = async () => {
-    if (!selectedEmployee) return;
-    setSaving(true); setError('');
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!form) return;
+    setSaving(true);
+    setFormError('');
     try {
-      const res = await fetch('/api/targets', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          employeeId: selectedEmployee.id,
-          targetMonth: month,
-          targetType,
-          meetingsTarget: targetType === 'new_leads' && form.meetings ? Number(form.meetings) : null,
-          appointmentsTarget: targetType === 'new_leads' && form.appointments ? Number(form.appointments) : null,
-          salesRevenueTarget: targetType === 'new_leads' && form.salesRevenue ? Number(form.salesRevenue) : null,
-          collectionTarget: targetType === 'collection' && form.collection ? Number(form.collection) : null,
-          notes: form.notes || null,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.error || 'Failed to save target');
-      setNotice(`Target saved for ${selectedEmployee.name}`);
-      load();
+      const body = JSON.stringify({ ...form, ownerId: Number(form.ownerId), amount: Number(form.amount) });
+      await api(form.id ? `/api/targets/${form.id}` : '/api/targets', { method: form.id ? 'PATCH' : 'POST', body });
+      setForm(null);
+      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save target');
-    } finally { setSaving(false); }
-  };
-
-  const removeTarget = async (id: number) => {
-    if (!confirm('Delete this target?')) return;
-    try {
-      const res = await fetch(`/api/targets/${id}`, { method: 'DELETE' });
-      const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.error || 'Failed to delete');
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete target');
+      setFormError(err instanceof Error ? err.message : 'Failed to save target');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const levels: OrgEmployee[][] = [topLevel];
-  for (let i = 0; i < path.length; i += 1) {
-    const kids = childrenOf(path[i]);
-    if (kids.length > 0) levels.push(kids);
-  }
+  const cancel = async (t: TargetRow) => {
+    if (!confirm(`Cancel the ${money(t.amount)} target for ${t.ownerName}? It stays in the history.`)) return;
+    try {
+      await api(`/api/targets/${t.id}`, { method: 'DELETE' });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to cancel target');
+    }
+  };
 
-  return (
-    <main className="min-h-[60vh] bg-[var(--dmc-green-softer)] p-4 sm:p-6">
-      <div className="mx-auto max-w-6xl space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="flex items-center gap-2 text-2xl font-bold text-[var(--dmc-ink)]">
-              <Target className="h-6 w-6 text-[var(--dmc-green)]" /> Monthly Targets
-            </h1>
-            <p className="mt-1 max-w-2xl text-sm text-[var(--dmc-muted)]">
-              Pick a manager, drill into their team, and set a monthly target for meetings, appointments,
-              and sales revenue - or switch to a balance recovery / collection target instead.
-            </p>
+  const openHistory = async (t: TargetRow) => {
+    try {
+      const json = await api(`/api/targets/${t.id}`);
+      setHistory({ target: t, rows: json.history });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load history');
+    }
+  };
+
+  const card = (t: TargetRow) => {
+    const percent = t.amount ? (t.achieved / t.amount) * 100 : 0;
+    const pace = PACE[t.pace];
+    const cancelled = t.status === 'cancelled';
+    return (
+      <article key={t.id} className={`min-w-0 rounded-lg border border-gray-200 bg-white p-4 shadow-sm ${cancelled ? 'opacity-60' : ''}`}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="break-words font-bold text-gray-900">{t.ownerName}{t.scope === 'team' && <span className="ml-2 text-xs font-medium text-gray-500">team of {t.teamSize}</span>}</h3>
+            <p className="text-xs text-gray-500">{day(t.startDate)} – {day(t.endDate)} · set by {t.createdByName}</p>
           </div>
-          <label className="text-sm font-medium text-[var(--dmc-ink)]">
-            Month
-            <input type="month" className="ml-2 rounded-lg border border-[var(--dmc-border)] p-2 text-sm" value={month} onChange={(e) => { setMonth(e.target.value); setPath([]); }} />
-          </label>
+          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${cancelled ? 'bg-gray-100 text-gray-600' : pace.badge}`}>{cancelled ? 'Cancelled' : pace.label}</span>
         </div>
 
-        {error && <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
-        {notice && <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">{notice}</div>}
+        <div className="mt-3 flex items-baseline justify-between gap-2">
+          <p className="text-lg font-bold text-gray-900">{money(t.achieved)} <span className="text-sm font-medium text-gray-500">of {money(t.amount)}</span></p>
+          <p className="text-sm font-semibold text-gray-700">{percent.toFixed(0)}%</p>
+        </div>
+        <div className="mt-1 h-2 overflow-hidden rounded-full bg-gray-100">
+          <div className={`h-full rounded-full ${pace.bar}`} style={{ width: `${Math.min(100, percent)}%` }} />
+        </div>
+        <p className="mt-2 text-xs text-gray-600">
+          {t.pace === 'upcoming' ? 'Not started yet' : `Expected by today ${money(t.expected)} · ${t.daysLeft} day${t.daysLeft === 1 ? '' : 's'} left`}
+          {t.pending > 0 && ` · ${money(t.pending)} awaiting accounts verification`}
+        </p>
+        {t.allocated !== null && (
+          <p className={`mt-1 text-xs ${t.allocated < t.amount ? 'text-amber-700' : 'text-gray-600'}`}>
+            Given to counselors: {money(t.allocated)}
+            {t.allocated < t.amount && ` · ${money(t.amount - t.allocated)} still to allocate`}
+            {t.allocated > t.amount && ` · ${money(t.allocated - t.amount)} above the team target`}
+          </p>
+        )}
+        {t.notes && <p className="mt-2 break-words text-xs text-gray-500">{t.notes}</p>}
 
-        <section className="rounded-2xl border border-[var(--dmc-border)] bg-white p-5 shadow-sm">
-          <h2 className="mb-3 font-semibold text-[var(--dmc-ink)]">Select who this target is for</h2>
-          {loading ? <p className="text-sm text-[var(--dmc-muted)]">Loading org chart…</p> : (
-            <div className="space-y-3">
-              {levels.map((level, levelIndex) => (
-                <div key={levelIndex} className="flex flex-wrap items-center gap-2">
-                  {levelIndex > 0 && <ChevronRight className="h-4 w-4 shrink-0 text-[var(--dmc-muted)]" />}
-                  {level.map((emp) => {
-                    const selected = path[levelIndex] === emp.id;
-                    return (
-                      <button
-                        key={emp.id}
-                        onClick={() => pickAt(levelIndex, emp.id)}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${selected ? 'border-[var(--dmc-green)] bg-[var(--dmc-green)] text-white' : 'border-[var(--dmc-border)] text-[var(--dmc-ink)] hover:bg-[var(--dmc-green-soft)]'}`}
-                      >
-                        {emp.name} <span className="opacity-70">· {emp.roleName}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-              {levels.length === 0 && <p className="text-sm text-[var(--dmc-muted)]">No active employees found.</p>}
-            </div>
+        <div className="mt-3 flex gap-2">
+          <button onClick={() => openHistory(t)} className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50"><History className="h-3.5 w-3.5" /> History</button>
+          {t.canModify && (
+            <>
+              <button onClick={() => openEdit(t)} className="inline-flex items-center gap-1 rounded-md border border-blue-200 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50"><Pencil className="h-3.5 w-3.5" /> Edit</button>
+              <button onClick={() => cancel(t)} className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50"><Ban className="h-3.5 w-3.5" /> Cancel</button>
+            </>
           )}
-        </section>
+        </div>
+      </article>
+    );
+  };
 
-        {selectedEmployee && (
-          <section className="rounded-2xl border border-[var(--dmc-border)] bg-white p-5 shadow-sm">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-semibold text-[var(--dmc-ink)]">
-                Target for {selectedEmployee.name} <span className="text-sm font-normal text-[var(--dmc-muted)]">({selectedEmployee.roleName})</span>
-              </h2>
-              <div className="flex gap-2">
-                <button onClick={() => setTargetType('new_leads')} className={`rounded-full px-4 py-1.5 text-xs font-semibold ${targetType === 'new_leads' ? 'bg-[var(--dmc-green)] text-white' : 'bg-slate-100 text-[var(--dmc-ink)]'}`}>
-                  <TrendingUp className="mr-1 inline h-3.5 w-3.5" /> New Leads
-                </button>
-                <button onClick={() => setTargetType('collection')} className={`rounded-full px-4 py-1.5 text-xs font-semibold ${targetType === 'collection' ? 'bg-[var(--dmc-green)] text-white' : 'bg-slate-100 text-[var(--dmc-ink)]'}`}>
-                  <Wallet className="mr-1 inline h-3.5 w-3.5" /> Balance Recovery / Collection
-                </button>
-              </div>
+  const section = (title: string, icon: React.ReactNode, rows: TargetRow[]) => rows.length > 0 && (
+    <section>
+      <h2 className="mb-3 flex items-center gap-2 font-semibold text-gray-900">{icon} {title}</h2>
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">{rows.map(card)}</div>
+    </section>
+  );
+
+  const owners = form ? assignable[form.scope] : [];
+  const input = 'mt-1 w-full rounded-lg border border-gray-300 p-2 text-sm focus:ring-2 focus:ring-blue-500';
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-3xl font-bold text-gray-900"><Target className="h-7 w-7" /> Sales Targets</h1>
+          <p className="mt-1 text-gray-600">Achieved = payments received between the target dates and verified by accounts.</p>
+        </div>
+        {canCreate && (
+          <button onClick={openCreate} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"><Plus className="h-4 w-4" /> Set target</button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {(['current', 'upcoming', 'past', 'all'] as const).map((value) => (
+          <button key={value} onClick={() => setPeriod(value)} className={`rounded-full px-3 py-1.5 text-sm font-semibold capitalize ${period === value ? 'bg-gray-900 text-white' : 'bg-white text-gray-700 ring-1 ring-gray-200'}`}>{value}</button>
+        ))}
+        <label className="ml-auto inline-flex items-center gap-2 text-sm text-gray-600">
+          <input type="checkbox" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} /> Show cancelled
+        </label>
+      </div>
+
+      {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+
+      {loading ? <p className="text-gray-600">Loading targets...</p> : (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            {([[individuals.length ? 'Counselor targets' : 'Team targets', total('amount')], ['Achieved', total('achieved')], ['Awaiting verification', total('pending')]] as const).map(([label, value]) => (
+              <div key={label} className="rounded-lg bg-white p-5 shadow"><p className="text-sm text-gray-500">{label}</p><p className="mt-2 text-2xl font-bold text-gray-900">{money(value)}</p></div>
+            ))}
+          </div>
+          {section('Team targets', <Users className="h-5 w-5" />, teams)}
+          {section('Counselor targets', <User className="h-5 w-5" />, individuals)}
+          {visible.length === 0 && <p className="rounded-lg border border-dashed border-gray-300 bg-white p-8 text-center text-sm text-gray-500">No targets for this period.</p>}
+        </>
+      )}
+
+      {form && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form onSubmit={save} className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-gray-900">{form.id ? 'Edit target' : 'Set target'}</h2>
+              <button type="button" onClick={() => setForm(null)} aria-label="Close" className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
             </div>
 
-            {!isLeaf && (
-              <p className="mb-4 rounded-lg bg-[var(--dmc-green-soft)] p-3 text-xs text-[var(--dmc-green-dark)]">
-                {selectedEmployee.name} has their own team - you can still set a target directly for them, or pick one of their reports above.
-              </p>
-            )}
-
-            {targetType === 'new_leads' ? (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <label className="block text-xs font-medium text-[var(--dmc-muted)]">
-                  Meetings target (this month)
-                  <input type="number" min="0" className="mt-1 w-full rounded-lg border border-[var(--dmc-border)] p-2 text-sm" value={form.meetings} onChange={(e) => setForm({ ...form, meetings: e.target.value })} />
-                  {progress && <ProgressBar actual={progress.meetingsActual} target={form.meetings ? Number(form.meetings) : null} label="Achieved so far" />}
-                </label>
-                <label className="block text-xs font-medium text-[var(--dmc-muted)]">
-                  Appointments target (this month)
-                  <input type="number" min="0" className="mt-1 w-full rounded-lg border border-[var(--dmc-border)] p-2 text-sm" value={form.appointments} onChange={(e) => setForm({ ...form, appointments: e.target.value })} />
-                  {progress && <ProgressBar actual={progress.appointmentsActual} target={form.appointments ? Number(form.appointments) : null} label="Achieved so far" />}
-                </label>
-                <label className="block text-xs font-medium text-[var(--dmc-muted)]">
-                  Sales revenue target (this month)
-                  <input type="number" min="0" className="mt-1 w-full rounded-lg border border-[var(--dmc-border)] p-2 text-sm" value={form.salesRevenue} onChange={(e) => setForm({ ...form, salesRevenue: e.target.value })} />
-                  {progress && <ProgressBar actual={progress.salesRevenueActual} target={form.salesRevenue ? Number(form.salesRevenue) : null} label="Achieved so far" />}
-                </label>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <label className="block text-xs font-medium text-[var(--dmc-muted)] sm:col-span-1">
-                  Collection target (this month)
-                  <input type="number" min="0" className="mt-1 w-full rounded-lg border border-[var(--dmc-border)] p-2 text-sm" value={form.collection} onChange={(e) => setForm({ ...form, collection: e.target.value })} />
-                  {progress && <ProgressBar actual={progress.collectionActual} target={form.collection ? Number(form.collection) : null} label="Collected so far" />}
-                </label>
+            {!form.id && assignable.team.length > 0 && (
+              <div className="mt-4 flex gap-2">
+                {(['team', 'individual'] as const).map((scope) => (
+                  <button key={scope} type="button" onClick={() => setForm({ ...form, scope, ownerId: '' })} className={`flex-1 rounded-lg px-3 py-2 text-sm font-semibold ${form.scope === scope ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700'}`}>
+                    {scope === 'team' ? 'Team target' : 'Counselor target'}
+                  </button>
+                ))}
               </div>
             )}
 
-            <label className="mt-4 block text-xs font-medium text-[var(--dmc-muted)]">
-              Notes (optional)
-              <textarea className="mt-1 w-full rounded-lg border border-[var(--dmc-border)] p-2 text-sm" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} />
+            <label className="mt-4 block text-sm font-medium text-gray-700">
+              {form.scope === 'team' ? 'Team manager' : 'Counselor'}
+              <select required disabled={Boolean(form.id)} value={form.ownerId} onChange={(e) => setForm({ ...form, ownerId: e.target.value })} className={input}>
+                <option value="">Select…</option>
+                {owners.map((p) => <option key={p.id} value={p.id}>{p.name} — {p.roleName}</option>)}
+              </select>
             </label>
 
-            <div className="mt-4 flex items-center gap-2">
-              <button onClick={save} disabled={saving} className="rounded-full bg-[var(--dmc-green)] px-5 py-2 text-sm font-semibold text-white disabled:opacity-50">
-                {saving ? 'Saving…' : existingTarget ? 'Update target' : 'Save target'}
-              </button>
-              {existingTarget && (
-                <button onClick={() => removeTarget(existingTarget.id)} className="flex items-center gap-1 rounded-full border border-red-200 px-4 py-2 text-sm text-red-600 hover:bg-red-50">
-                  <Trash2 className="h-3.5 w-3.5" /> Delete
-                </button>
-              )}
+            <div className="mt-4 flex flex-wrap gap-2">
+              {([['This month', 1, 0], ['Next month', 1, 1], ['This quarter', 3, 0]] as const).map(([label, months, offset]) => (
+                <button key={label} type="button" onClick={() => setForm({ ...form, ...presetRange(months, offset) })} className="rounded-full border border-gray-200 px-3 py-1 text-xs font-medium text-gray-700 hover:bg-gray-50">{label}</button>
+              ))}
             </div>
-          </section>
-        )}
+            <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block text-sm font-medium text-gray-700">Start date
+                <input type="date" required value={form.startDate} onChange={(e) => setForm({ ...form, startDate: e.target.value })} className={input} />
+              </label>
+              <label className="block text-sm font-medium text-gray-700">End date
+                <input type="date" required min={form.startDate} value={form.endDate} onChange={(e) => setForm({ ...form, endDate: e.target.value })} className={input} />
+              </label>
+            </div>
+            <label className="mt-4 block text-sm font-medium text-gray-700">Target amount (AED)
+              <input type="number" required min="1" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className={input} />
+            </label>
+            <label className="mt-4 block text-sm font-medium text-gray-700">Notes (optional)
+              <textarea rows={2} maxLength={1000} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className={input} />
+            </label>
 
-        <section className="rounded-2xl border border-[var(--dmc-border)] bg-white shadow-sm">
-          <h2 className="border-b border-[var(--dmc-border)] p-4 font-semibold text-[var(--dmc-ink)]">All targets for {month}</h2>
-          {targets.length === 0 ? (
-            <p className="p-6 text-sm text-[var(--dmc-muted)]">No targets set for this month yet.</p>
-          ) : (
-            <ul className="divide-y divide-[var(--dmc-border)]">
-              {targets.map((t) => {
-                const emp = employees.find((e) => e.id === t.employeeId);
+            {formError && <p className="mt-3 text-sm text-red-600">{formError}</p>}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => setForm(null)} className="rounded-lg border border-gray-300 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50">Close</button>
+              <button type="submit" disabled={saving} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60">{saving ? 'Saving…' : 'Save target'}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {history && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-gray-900">History — {history.target.ownerName}</h2>
+              <button onClick={() => setHistory(null)} aria-label="Close" className="text-gray-400 hover:text-gray-600"><X className="h-5 w-5" /></button>
+            </div>
+            <ul className="mt-3 divide-y divide-gray-100 text-sm">
+              {history.rows.map((row) => {
+                const values = (typeof row.afterValues === 'string' ? JSON.parse(row.afterValues) : row.afterValues) as { amount?: number; startDate?: string; endDate?: string } | null;
                 return (
-                  <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 p-4 text-sm">
-                    <div>
-                      <span className="font-medium text-[var(--dmc-ink)]">{emp?.name || `Employee #${t.employeeId}`}</span>
-                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">{t.targetType === 'new_leads' ? 'New Leads' : 'Collection'}</span>
-                    </div>
-                    <div className="flex flex-wrap gap-3 text-xs text-[var(--dmc-muted)]">
-                      {t.meetingsTarget !== null && <span>Meetings: {t.meetingsTarget}</span>}
-                      {t.appointmentsTarget !== null && <span>Appointments: {t.appointmentsTarget}</span>}
-                      {t.salesRevenueTarget !== null && <span>Revenue: {t.salesRevenueTarget.toLocaleString()}</span>}
-                      {t.collectionTarget !== null && <span>Collection: {t.collectionTarget.toLocaleString()}</span>}
-                    </div>
-                    <button onClick={() => removeTarget(t.id)} className="rounded-full p-1.5 text-red-500 hover:bg-red-50"><X className="h-3.5 w-3.5" /></button>
+                  <li key={row.id} className="py-2">
+                    <p className="font-medium capitalize text-gray-900">{row.action} by {row.actorName}</p>
+                    {values?.amount !== undefined && values.startDate && values.endDate && (
+                      <p className="text-gray-600">{money(values.amount)} · {day(values.startDate)} – {day(values.endDate)}</p>
+                    )}
+                    <p className="text-xs text-gray-400">{new Date(row.createdAt).toLocaleString('en-GB', { timeZone: 'Asia/Dubai' })}</p>
                   </li>
                 );
               })}
             </ul>
-          )}
-        </section>
-      </div>
-    </main>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

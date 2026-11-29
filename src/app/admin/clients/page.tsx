@@ -6,7 +6,9 @@ import { useSortableData } from '@/components/ui/sortable-th';
 import { RecordCard, RecordList, SortButtonRow } from '@/components/shared/ResponsiveRecordList';
 import { useState, useEffect, useCallback } from 'react';
 import { CrmClientsAttributes } from '@/models';
-import { Printer, DollarSign, X, AlertCircle, CheckCircle, Loader2, Receipt, KeyRound, FileCheck2, Send, FileText, Eye } from 'lucide-react';
+import { Printer, DollarSign, X, AlertCircle, CheckCircle, Loader2, Receipt, KeyRound, FileCheck2, Send, FileText, Eye, UserRoundCog } from 'lucide-react';
+import { isCeo } from '@/lib/roleChecks';
+import TransferClientModal from '@/components/admin/TransferClientModal';
 import ConversationHistoryModal from '@/components/shared/ConversationHistoryModal';
 import { useAuth } from '@/contexts/AuthContext';
 import { BANK_PAYMENT_OPTIONS, CARD_PAYMENT_OPTIONS } from '@/lib/paymentOptions';
@@ -33,6 +35,7 @@ type ClientWithBranch = CrmClientsAttributes & {
   branchVatGstPercent?: number | string | null;
   branchAbbrv?: string | null;
   currencyCode?: string | null;
+  counselorName?: string | null;
 };
 
 interface BalanceRow {
@@ -83,6 +86,7 @@ export default function ClientsManagement() {
   const [showModal, setShowModal]       = useState(false);
   const [conversationHistoryLeadId, setConversationHistoryLeadId] = useState<number | null>(null);
   const [quickPay, setQuickPay]         = useState<QuickPayState | null>(null);
+  const [transferClient, setTransferClient] = useState<ClientWithBranch | null>(null);
   const [portalDocuments, setPortalDocuments] = useState<PortalDocumentRow[]>([]);
   const [portalMsg, setPortalMsg]       = useState('');
   const [generatingCredentials, setGeneratingCredentials] = useState(false);
@@ -440,7 +444,10 @@ export default function ClientsManagement() {
                       </span>
                     </>
                   }
-                  metaItems={[{ icon: FileCheck2, text: `${client.email} · ${client.nationality || '—'}`, key: 'contact' }]}
+                  metaItems={[
+                    { icon: FileCheck2, text: `${client.email} · ${client.nationality || '—'}`, key: 'contact' },
+                    { icon: UserRoundCog, text: `Counselor: ${client.counselorName || 'Unassigned'}`, key: 'counselor' },
+                  ]}
                   stats={[
                     { label: 'Total Fee', value: bal ? `${client.currencyCode || 'AED'} ${Number(bal.payTotal).toLocaleString()}` : '—' },
                     { label: 'Paid', value: bal ? <span className="text-green-700">{client.currencyCode || 'AED'} {Number(bal.paidYet).toLocaleString()}</span> : '—' },
@@ -458,6 +465,7 @@ export default function ClientsManagement() {
                   ]}
                   actions={[
                     { key: 'view', icon: Eye, label: 'View', onClick: () => handleViewClient(client) },
+                    { key: 'transfer', icon: UserRoundCog, label: 'Transfer to another counselor', onClick: () => setTransferClient(client), hidden: !isCeo(user) },
                     { key: 'flow', icon: FileText, label: 'Opportunity Flow', onClick: () => openOpportunityFlow(client), colorClass: 'bg-blue-600 text-white hover:bg-blue-700' },
                     { key: 'pay', icon: Receipt, label: `Collect balance ${client.currencyCode || 'AED'} ${Number(bal?.payBalance).toLocaleString()} & generate receipt`, onClick: () => openQuickPay(client), colorClass: 'bg-orange-500 text-white hover:bg-orange-600', hidden: !hasBalance },
                   ]}
@@ -786,6 +794,16 @@ export default function ClientsManagement() {
             </div>
           </div>
         </div>
+      )}
+
+      {transferClient && (
+        <TransferClientModal
+          leadId={transferClient.leadId}
+          clientName={`${transferClient.first_name} ${transferClient.last_name}`}
+          currentCounselorId={Number(transferClient.case_manager) || null}
+          onClose={() => setTransferClient(null)}
+          onTransferred={() => { setTransferClient(null); fetchClients(); }}
+        />
       )}
 
       {conversationHistoryLeadId && (

@@ -1,77 +1,46 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
-import { isCeoOrDirectorOfSales } from '@/lib/roleChecks';
-import { listTargets, upsertTarget, getSubordinateIds, TargetType } from '@/lib/targetAssignment';
+import { createTarget, listTargetsWithProgress, listPeople, TargetError } from '@/lib/salesTargets';
+import { assignableOwners, validateTargetValues, type TargetScope } from '@/lib/targetPolicy';
 
-// Scopes a caller's visibility to their own target rows plus their full
-// reporting subtree (via crm_employee.manager_id). Only CEO/Director of
-// Sales see every target company-wide; a Team Leader/Area Manager (who DOES
-// get company-wide LEAD visibility elsewhere - see canViewAllBranches) is
-// still scoped to their own team here, since two different managers'
-// advisors' targets are none of each other's business.
-async function resolveVisibleEmployeeIds(auth: { id: number; role?: string | number | null; type?: string | null; roleName?: string | null }): Promise<number[] | null> {
-  if (isCeoOrDirectorOfSales(auth)) return null; // null = no restriction
-  const subordinateIds = await getSubordinateIds(auth.id);
-  return [auth.id, ...subordinateIds];
-}
-
+// No permission key here on purpose: who may see or set what depends on the
+// reporting line (src/lib/targetPolicy.ts), and every signed-in user may see their own.
 export async function GET(request: NextRequest) {
   const auth = requireAuth(request);
   if (isAuthError(auth)) return auth;
   try {
-    const { searchParams } = new URL(request.url);
-    const employeeIdParam = searchParams.get('employeeId');
-    const month = searchParams.get('month') || undefined;
-    const targetType = (searchParams.get('targetType') as TargetType | null) || undefined;
-
-    const visibleIds = await resolveVisibleEmployeeIds(auth);
-    let employeeIds: number[] | undefined;
-    if (employeeIdParam) {
-      const requested = Number.parseInt(employeeIdParam, 10);
-      if (visibleIds && !visibleIds.includes(requested)) {
-        return NextResponse.json({ success: false, error: 'You cannot view targets for this employee' }, { status: 403 });
-      }
-      employeeIds = [requested];
-    } else if (visibleIds) {
-      employeeIds = visibleIds;
-    }
-
-    const targets = await listTargets({ employeeIds, month, targetType });
-    return NextResponse.json({ success: true, targets });
+    const includeCancelled = new URL(request.url).searchParams.get('includeCancelled') === '1';
+    const { targets, people } = await listTargetsWithProgress(auth, { includeCancelled });
+    const options = (scope: TargetScope) => assignableOwners(auth, people, scope)
+      .map(({ id, name, roleName }) => ({ id, name, roleName }));
+    return NextResponse.json({ targets, assignable: { team: options('team'), individual: options('individual') } });
   } catch (error) {
     console.error('Error fetching targets:', error);
-    return NextResponse.json({ success: false, error: 'Failed to fetch targets' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to fetch targets' }, { status: 500 });
   }
 }
 
 export async function POST(request: NextRequest) {
-  // Setting/editing a target is a manager action - gated by the same
-  // 'transfers.manage' permission (CEO + Director of Sales) used for the
-  // sibling assignment-rules/reassignment-rules admin features.
-  const auth = requireAuth(request, ['transfers.manage']);
+  const auth = requireAuth(request);
   if (isAuthError(auth)) return auth;
   try {
-    const body = await request.json();
-    if (!body.employeeId || !body.targetMonth || !body.targetType) {
-      return NextResponse.json({ success: false, error: 'employeeId, targetMonth, and targetType are required' }, { status: 400 });
+    const body = await request.json().catch(() => ({}));
+    const scope = body.scope as TargetScope;
+    if (scope !== 'team' && scope !== 'individual') {
+      return NextResponse.json({ error: 'Choose a team target or a counselor target' }, { status: 400 });
     }
-    const target = await upsertTarget({
-      employeeId: Number(body.employeeId),
-      assignedBy: auth.id,
-      targetMonth: body.targetMonth,
-      targetType: body.targetType,
-      meetingsTarget: body.meetingsTarget ?? null,
-      appointmentsTarget: body.appointmentsTarget ?? null,
-      salesRevenueTarget: body.salesRevenueTarget ?? null,
-      collectionTarget: body.collectionTarget ?? null,
-      notes: body.notes ?? null,
-    });
-    return NextResponse.json({ success: true, target }, { status: 201 });
+    const checked = validateTargetValues(body);
+    if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 });
+
+    const ownerId = Number(body.ownerId);
+    if (!assignableOwners(auth, await listPeople(), scope).some((p) => p.id === ownerId)) {
+      return NextResponse.json({ error: 'You cannot set this target for that person' }, { status: 403 });
+    }
+    const target = await createTarget(auth.id, scope, ownerId, checked.values);
+    return NextResponse.json({ target }, { status: 201 });
   } catch (error) {
+    if (error instanceof TargetError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error('Error saving target:', error);
-    return NextResponse.json(
-      { success: false, error: error instanceof Error ? error.message : 'Failed to save target' },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: 'Failed to save target' }, { status: 500 });
   }
 }

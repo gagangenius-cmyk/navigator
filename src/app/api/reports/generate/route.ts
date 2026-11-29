@@ -34,6 +34,8 @@ interface ReportData {
     totalActivities: number;
     totalCounselors: number;
     totalRevenue: number;
+    totalConverted: number;
+    totalContractValue: number;
     avgConversionRate: number;
     avgResponseTime: number;
     period: string;
@@ -53,6 +55,7 @@ interface ReportData {
     completedTasks: number;
     failedTasks: number;
     totalRevenue: number;
+    contractValue: number;
     efficiency: number;
     rank: number;
   }>;
@@ -98,6 +101,8 @@ interface ReportData {
   }>;
 }
 
+const CONVERTED_STATUSES = ['converted', 'retained', 'client', 'enrolled', 'agreement_generated', 'partially_paid', 'fully_paid'];
+
 const generateLiveReportData = async (request: ReportRequest, auth: any): Promise<ReportData> => {
   const startDate = request.config.startDate || dubaiToday(-30);
   const endDate = request.config.endDate || dubaiToday();
@@ -128,7 +133,7 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
     SELECT
       l.id, l.fname, l.lname, l.email, l.phone, l.status, l.opportunity_status,
       l.priority, l.service_interest, l.market_source, l.regdate, l.created,
-      l.assignTo, l.payTotal, l.paidYet, l.payBalance,
+      l.assignTo,
       e.name as counselorName, e.role as counselorRole
     FROM crm_forum_leads l
     LEFT JOIN crm_employee e ON l.assignTo = e.id
@@ -141,20 +146,20 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
     type: QueryTypes.SELECT
   });
 
-  // Every revenue figure below (per-counselor totals, the revenue export,
-  // daily/monthly trends) reads lead.payTotal directly - override it with
-  // this lead's crm_contract_ledger sum (one row per real contract, or one
-  // synthetic legacy row per lead with none) so a lead's contracts each
-  // contribute their own amount instead of only whatever still sits on the
-  // lead's own flat field.
+  // Money comes from crm_contract_ledger (one row per real contract, or one
+  // synthetic legacy row per lead with none). Revenue is what the client has
+  // actually paid (paidYet); the agreed fee (payTotal) is only a quote until
+  // then, so it is reported separately and only for converted leads.
   if (leads.length) {
-    const leadMoneyRows = await sequelize.query<{ leadId: number; payTotal: number }>(
-      `SELECT leadId, SUM(payTotal) AS payTotal FROM crm_contract_ledger WHERE leadId IN (?) GROUP BY leadId`,
+    const leadMoneyRows = await sequelize.query<{ leadId: number; payTotal: number; paidYet: number }>(
+      `SELECT leadId, SUM(payTotal) AS payTotal, SUM(paidYet) AS paidYet FROM crm_contract_ledger WHERE leadId IN (?) GROUP BY leadId`,
       { replacements: [leads.map((l: any) => l.id)], type: QueryTypes.SELECT }
     );
-    const payTotalByLead = new Map(leadMoneyRows.map((r) => [r.leadId, r.payTotal]));
+    const moneyByLead = new Map(leadMoneyRows.map((r) => [r.leadId, r]));
     for (const lead of leads) {
-      if (payTotalByLead.has(lead.id)) lead.payTotal = payTotalByLead.get(lead.id);
+      const money = moneyByLead.get(lead.id);
+      lead.contractValue = Number(money?.payTotal || 0);
+      lead.collected = Number(money?.paidYet || 0);
     }
   }
 
@@ -173,15 +178,21 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
     type: QueryTypes.SELECT
   });
 
+  // A lead is converted once it has signed or paid. Most real clients sit at
+  // agreement_generated and never reach "retained"/"won".
   const isConverted = (lead: any) => {
     const status = String(lead.status || '').toLowerCase();
-    return ['converted', 'retained', 'client'].includes(status) || String(lead.opportunity_status || '').toLowerCase() === 'won';
+    return CONVERTED_STATUSES.includes(status)
+      || String(lead.opportunity_status || '').toLowerCase() === 'won'
+      || Number(lead.collected || 0) > 0;
   };
+  const sumCollected = (list: any[]) => list.reduce((sum: number, lead: any) => sum + Number(lead.collected || 0), 0);
+  const sumContractValue = (list: any[]) => list.filter(isConverted).reduce((sum: number, lead: any) => sum + Number(lead.contractValue || 0), 0);
 
   const performance = employees.map((employee: any) => {
     const employeeLeads = leads.filter((lead: any) => Number(lead.assignTo || 0) === Number(employee.counselorId));
     const convertedLeads = employeeLeads.filter(isConverted).length;
-    const totalRevenue = employeeLeads.reduce((sum: number, lead: any) => sum + Number(lead.payTotal || 0), 0);
+    const totalRevenue = sumCollected(employeeLeads);
     const totalLeads = employeeLeads.length;
     const conversionRate = totalLeads > 0 ? (convertedLeads / totalLeads) * 100 : 0;
 
@@ -199,10 +210,11 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
       completedTasks: convertedLeads,
       failedTasks: totalLeads - convertedLeads,
       totalRevenue,
+      contractValue: sumContractValue(employeeLeads),
       efficiency: conversionRate,
       rank: 0
     };
-  }).sort((a: any, b: any) => b.conversionRate - a.conversionRate)
+  }).sort((a: any, b: any) => b.conversionRate - a.conversionRate || b.totalRevenue - a.totalRevenue)
     .map((item: any, index: number) => ({ ...item, rank: index + 1 }));
 
   const activities = leads.slice(0, 200).map((lead: any) => ({
@@ -217,11 +229,11 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
     category: isConverted(lead) ? 'conversion' : 'lead'
   }));
 
-  const revenue = leads.filter((lead: any) => Number(lead.payTotal || 0) > 0).map((lead: any) => ({
+  const revenue = leads.filter((lead: any) => Number(lead.collected || 0) > 0).map((lead: any) => ({
     date: new Date(lead.created || lead.regdate).toLocaleDateString('en-US', { timeZone: 'Asia/Dubai' }),
     counselorId: Number(lead.assignTo || 0),
     counselorName: lead.counselorName || 'Unassigned',
-    amount: Number(lead.payTotal || 0),
+    amount: Number(lead.collected || 0),
     source: lead.market_source || 'Unknown',
     type: lead.service_interest || 'Lead'
   }));
@@ -232,7 +244,7 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
     if (!dailyMap[date]) dailyMap[date] = { date, activities: 0, conversions: 0, revenue: 0 };
     dailyMap[date].activities += 1;
     dailyMap[date].conversions += isConverted(lead) ? 1 : 0;
-    dailyMap[date].revenue += Number(lead.payTotal || 0);
+    dailyMap[date].revenue += Number(lead.collected || 0);
   });
 
   const monthlyMap: Record<string, { month: string; activities: number; conversions: number; revenue: number }> = {};
@@ -246,13 +258,15 @@ const generateLiveReportData = async (request: ReportRequest, auth: any): Promis
 
   const totalLeads = leads.length;
   const totalConverted = leads.filter(isConverted).length;
-  const totalRevenue = leads.reduce((sum: number, lead: any) => sum + Number(lead.payTotal || 0), 0);
+  const totalRevenue = sumCollected(leads);
 
   return {
     summary: {
       totalActivities: totalLeads,
       totalCounselors: employees.length,
       totalRevenue,
+      totalConverted,
+      totalContractValue: sumContractValue(leads),
       avgConversionRate: totalLeads > 0 ? (totalConverted / totalLeads) * 100 : 0,
       avgResponseTime: 0,
       period: `${new Date(startDate).toLocaleDateString()} - ${new Date(endDate).toLocaleDateString()}`,

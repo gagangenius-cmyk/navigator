@@ -1,10 +1,7 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import { sequelize } from '../lib/sequelize';
 
-// See src/lib/targetAssignment.ts, which is the actual read/write path for
-// this table (raw SQL, matching this codebase's dominant data-access style)
-// - this model exists for discoverability/associations/admin tooling, not
-// as the primary way the app touches crm_employee_targets.
+// Legacy month-only targets, replaced by crm_sales_targets (src/lib/salesTargets.ts).
 interface CrmEmployeeTargetAttributes {
   id: number;
   employee_id: number;
