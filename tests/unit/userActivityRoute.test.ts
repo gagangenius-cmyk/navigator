@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 
-const query = vi.fn(async () => []);
+// vi.mock factories run before ordinary constants exist.
+const { query } = vi.hoisted(() => ({ query: vi.fn(async () => []) }));
 vi.mock('@/lib/sequelize', () => ({ sequelize: { query } }));
 vi.mock('@/lib/apiAuth', () => ({ requireAuth: () => ({ id: 45, roleName: 'CEO' }), isAuthError: () => false }));
 vi.mock('@/lib/auditLog', () => ({ logAudit: vi.fn() }));
