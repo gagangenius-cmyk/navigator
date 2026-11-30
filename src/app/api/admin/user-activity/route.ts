@@ -155,6 +155,7 @@ export async function POST(request: NextRequest) {
     }
 
     const employeeId = Number(body.employeeId);
+    if (!Number.isInteger(employeeId) || employeeId <= 0) return fail('Choose a user');
     const [target] = await select<{ id: number; name: string; role: string | null }>(
       'SELECT e.id, e.name, r.name AS role FROM crm_employee e LEFT JOIN crm_role r ON r.id = e.role WHERE e.id = :employeeId',
       { employeeId },
