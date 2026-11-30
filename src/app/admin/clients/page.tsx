@@ -1,5 +1,6 @@
 'use client';
 
+import { requestPortalCredentials } from '@/lib/portalCredentialsClient';
 import { localToday } from '@/lib/dubaiDate';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useSortableData } from '@/components/ui/sortable-th';
@@ -182,9 +183,8 @@ export default function ClientsManagement() {
     setGeneratingCredentials(true);
     setPortalMsg('');
     try {
-      const res = await fetch(`/api/admin/clients/${leadId}/credentials`, { method: 'POST' });
-      const json = await res.json();
-      setPortalMsg(res.ok ? `Portal credentials emailed to ${json.email}.` : (json.error || 'Failed to generate credentials'));
+      const { ok, json } = await requestPortalCredentials(leadId);
+      setPortalMsg(ok ? (json.emailSent ? `Portal credentials emailed to ${json.email}.` : `Email not sent. Temporary password (shown once): ${json.temporaryPassword}`) : (json.error || 'Failed to generate credentials'));
     } catch {
       setPortalMsg('Failed to generate credentials');
     } finally {

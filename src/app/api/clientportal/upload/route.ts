@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { put } from '@vercel/blob';
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
 import { requireClientAuth, isClientAuthError } from '@/lib/clientApiAuth';
 import { ClientPortalService } from '@/services/client-portal-service';
 import { classifyDocumentMatch } from '@/lib/documentClassification';
 import { notifyUser } from '@/lib/notify';
+import { privateFileError, savePrivateFile } from '@/lib/privateFiles';
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
@@ -102,17 +102,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'This file was already uploaded a moment ago.' }, { status: 409 });
     }
 
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const blob = await put(`client-portal-documents/${client.leadId}/${checklistKey}/${Date.now()}_${safeName}`, file, {
-      access: 'public',
-      addRandomSuffix: true,
-    });
+    const content = Buffer.from(await file.arrayBuffer());
+    const problem = privateFileError(file.name, content);
+    if (problem) return NextResponse.json({ error: problem }, { status: 422 });
+    const fileUrl = await savePrivateFile({ leadId: client.leadId, fileName: file.name, content, uploadedByType: 'client' });
 
     const result = await ClientPortalService.recordUpload({
       leadId: client.leadId,
       opportunityId,
       checklistKey,
-      fileUrl: blob.url,
+      fileUrl,
       fileName: file.name,
     });
 
@@ -121,7 +120,7 @@ export async function POST(request: NextRequest) {
       checkDocumentInBackground({
         documentId: savedDocument.document_id,
         leadId: client.leadId,
-        fileBuffer: Buffer.from(await file.arrayBuffer()),
+        fileBuffer: content,
         mediaType: file.type,
         documentLabel: document.document_label,
       });

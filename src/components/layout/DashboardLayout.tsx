@@ -208,6 +208,8 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
     {
       title: 'Operations',
       items: [
+        { name: 'Operations Cases', href: '/admin/ops-cases', icon: ListChecks, permissions: ['operations.view', 'operations.manage'] },
+        { name: 'Operations Setup', href: '/admin/ops-setup', icon: Layers, permissions: ['operations.manage'] },
         { name: 'Ops Dashboard', href: '/admin/ops-dashboard', icon: BarChart3, permissions: ['operations.view', 'operations.manage'] },
         { name: 'Operations Hub', href: '/admin/operations-management', icon: Layers, permissions: ['operations.view', 'operations.manage'] },
         { name: 'Operations Manager Console', href: '/admin/operations-console', icon: Shield, permissions: ['operations.case_transfer', 'operations.case_status_manage', 'operations.access_control'] },

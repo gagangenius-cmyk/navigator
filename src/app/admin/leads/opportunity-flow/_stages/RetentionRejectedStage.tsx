@@ -1,5 +1,6 @@
 'use client';
 
+import { requestPortalCredentials } from '@/lib/portalCredentialsClient';
 import { useState } from 'react';
 import { Upload, CheckCircle, XCircle, Clock, AlertCircle, KeyRound } from 'lucide-react';
 
@@ -91,10 +92,9 @@ export default function RetentionRejectedStage({ lead, leadId, data, onResubmit 
               setPortalMessage('');
               setPortalCredentials(null);
               try {
-                const res = await fetch(`/api/admin/clients/${leadId}/credentials`, { method: 'POST' });
-                const json = await res.json();
-                if (res.ok) {
-                  setPortalMessage(`Portal credentials emailed to ${json.email}.`);
+                const { ok, json } = await requestPortalCredentials(leadId);
+                if (ok) {
+                  setPortalMessage(json.emailSent ? `Portal credentials emailed to ${json.email}.` : 'Login created, but the email was not sent. Copy the password now: it is shown only once.');
                   setPortalCredentials({
                     loginUrl: json.loginUrl || `${window.location.origin}/clientportal/login`,
                     username: json.username || json.email,

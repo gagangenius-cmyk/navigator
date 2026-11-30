@@ -3,7 +3,7 @@ import { QueryTypes } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
 import { hashPassword, verifyPassword } from '@/lib/auth';
 import { enqueueJob } from '@/lib/jobQueue';
-import { getChecklistRulesForService } from '@/lib/clientChecklistRules';
+import { sendEmail } from '@/lib/mailer';
 
 type VerifiedLead = {
   leadId: number;
@@ -54,7 +54,6 @@ export class ClientPortalService {
         lead_id INT NOT NULL,
         email VARCHAR(255) NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
-        temporary_password VARCHAR(255) NULL,
         must_change_password BOOLEAN NOT NULL DEFAULT true,
         status ENUM('active', 'revoked') NOT NULL DEFAULT 'active',
         generated_by CHAR(36) NULL,
@@ -105,11 +104,6 @@ export class ClientPortalService {
     }
     if (!columnNames.has('ai_check_note')) {
       await sequelize.query(`ALTER TABLE crm_client_documents ADD COLUMN ai_check_note TEXT NULL AFTER ai_check_status`);
-    }
-    const credentialColumns = await sequelize.query<{ Field: string }>(`SHOW COLUMNS FROM crm_client_credentials`, { type: QueryTypes.SELECT });
-    const credentialColumnNames = new Set(credentialColumns.map((column) => column.Field));
-    if (!credentialColumnNames.has('temporary_password')) {
-      await sequelize.query(`ALTER TABLE crm_client_credentials ADD COLUMN temporary_password VARCHAR(255) NULL AFTER password_hash`);
     }
     await sequelize.query(`
       CREATE TABLE IF NOT EXISTS crm_client_status_log (
@@ -187,77 +181,70 @@ export class ClientPortalService {
     );
   }
 
+  /**
+   * Create (or reissue) a client's portal login. Only the bcrypt hash is stored: the temporary
+   * password is returned this one time and emailed directly, never queued or saved.
+   */
   static async generateCredentials(leadId: number, generatedBy: string) {
     await this.ensureTables();
     const lead = await this.getVerifiedLead(leadId);
     if (!lead) throw new Error('This client is not fully verified yet — compliance and accounts approval are both required first');
     if (!lead.email) throw new Error('This lead has no email on file to send credentials to');
 
-    const existing = await this.getCredentialDetails(leadId);
-    if (existing?.temporaryPassword) return existing;
-
-    const tempPassword = crypto.randomBytes(6).toString('base64url');
+    const tempPassword = crypto.randomBytes(9).toString('base64url');
     const passwordHash = await hashPassword(tempPassword);
-    const credentialId = crypto.randomUUID();
 
     await sequelize.query(
       `
         INSERT INTO crm_client_credentials (
-          client_credential_id, lead_id, email, password_hash, must_change_password,
-          temporary_password, status, generated_by, generated_at
+          client_credential_id, lead_id, email, password_hash, must_change_password, status, generated_by, generated_at
         ) VALUES (
-          :credentialId, :leadId, :email, :passwordHash, true, :tempPassword, 'active', :generatedBy, NOW()
+          :credentialId, :leadId, :email, :passwordHash, true, 'active', :generatedBy, NOW()
         )
         ON DUPLICATE KEY UPDATE
           email = VALUES(email),
           password_hash = VALUES(password_hash),
-          temporary_password = VALUES(temporary_password),
           must_change_password = true,
           status = 'active',
           generated_by = VALUES(generated_by),
           generated_at = NOW()
       `,
-      { replacements: { credentialId, leadId, email: lead.email, passwordHash, tempPassword, generatedBy } }
+      { replacements: { credentialId: crypto.randomUUID(), leadId, email: lead.email, passwordHash, generatedBy } }
     );
 
-    await sendClientEmail(
-      lead.email,
-      'Your DM Client Portal access is ready',
-      `<p>Dear ${lead.fname || 'Client'},</p>
-       <p>Your client portal account has been created. Sign in at <strong>/clientportal/login</strong> with:</p>
-       <p>Username: <strong>${lead.email}</strong><br/>Temporary password: <strong>${tempPassword}</strong></p>
-       <p>After sign-in you will go directly to your verified client dashboard.</p>`
-    );
+    // Sent now rather than through the job queue, which would keep the password in its payload.
+    let emailSent = true;
+    try {
+      await sendEmail({
+        to: lead.email,
+        subject: 'Your DM Client Portal access is ready',
+        html: `<p>Dear ${lead.fname || 'Client'},</p>
+          <p>Your client portal account has been created. Sign in at <strong>/clientportal/login</strong> with:</p>
+          <p>Username: <strong>${lead.email}</strong><br/>Temporary password: <strong>${tempPassword}</strong></p>
+          <p>After sign-in you will go directly to your verified client dashboard.</p>`,
+      });
+    } catch (error) {
+      emailSent = false;
+      console.error('Portal credentials email failed:', error instanceof Error ? error.message : error);
+    }
 
-    return { lead_id: leadId, email: lead.email, temporaryPassword: tempPassword, generatedAt: new Date().toISOString(), status: 'active' };
+    return { lead_id: leadId, email: lead.email, temporaryPassword: tempPassword, generatedAt: new Date().toISOString(), status: 'active', emailSent };
   }
 
+  /** Whether a login exists. The password cannot be read back. */
   static async getCredentialDetails(leadId: number) {
     await this.ensureTables();
     const lead = await this.getVerifiedLead(leadId);
     if (!lead) throw new Error('This client is not fully verified yet - compliance and accounts approval are both required first');
 
-    const [credential] = await sequelize.query<{
-      email: string;
-      temporary_password: string | null;
-      generated_at: string | null;
-      status: string;
-    }>(
-      `SELECT email, temporary_password, generated_at, status
-       FROM crm_client_credentials
-       WHERE lead_id = :leadId AND status = 'active'
-       LIMIT 1`,
+    const [credential] = await sequelize.query<{ email: string; generated_at: string | null; status: string }>(
+      `SELECT email, generated_at, status FROM crm_client_credentials
+       WHERE lead_id = :leadId AND status = 'active' LIMIT 1`,
       { replacements: { leadId }, type: QueryTypes.SELECT }
     );
 
-    if (!credential?.temporary_password) return null;
-    return {
-      lead_id: leadId,
-      email: credential.email || lead.email,
-      temporaryPassword: credential.temporary_password || '',
-      generatedAt: credential.generated_at,
-      status: credential.status,
-    };
+    if (!credential) return null;
+    return { lead_id: leadId, email: credential.email || lead.email, generatedAt: credential.generated_at, status: credential.status };
   }
 
   static async authenticate(email: string, password: string) {
@@ -315,34 +302,10 @@ export class ClientPortalService {
     if (!lead) throw new Error('Verification is no longer approved - please contact your counselor');
     const opportunities = await this.listVerifiedOpportunities(leadId);
 
+    // The checklist comes from Operations Setup (per program). Imported here because opsCases uses this service.
+    const { applyChecklist } = await import('@/lib/opsCases');
     for (const opportunity of opportunities) {
-      const rules = getChecklistRulesForService(opportunity.serviceType, opportunity.serviceRequired);
-      for (const rule of rules) {
-        await sequelize.query(
-          `
-            INSERT INTO crm_client_documents (
-              document_id, lead_id, opportunity_id, checklist_key, document_label, mandatory, accepted_formats, status
-            ) VALUES (
-              :documentId, :leadId, :opportunityId, :checklistKey, :label, :mandatory, :acceptedFormats, 'Pending'
-            )
-            ON DUPLICATE KEY UPDATE
-              document_label = VALUES(document_label),
-              mandatory = VALUES(mandatory),
-              accepted_formats = VALUES(accepted_formats)
-          `,
-          {
-            replacements: {
-              documentId: crypto.randomUUID(),
-              leadId,
-              opportunityId: opportunity.id,
-              checklistKey: rule.key,
-              label: rule.label,
-              mandatory: rule.mandatory,
-              acceptedFormats: rule.accepted,
-            },
-          }
-        );
-      }
+      await applyChecklist(leadId, opportunity.id, true);
     }
 
     return opportunities;

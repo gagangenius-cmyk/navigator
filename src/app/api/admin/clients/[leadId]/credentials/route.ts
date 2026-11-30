@@ -23,7 +23,6 @@ export async function GET(request: NextRequest, { params }: Context) {
       credentials: result ? {
         email: result.email,
         username: result.email,
-        temporaryPassword: result.temporaryPassword,
         generatedAt: result.generatedAt,
         loginUrl: `${request.nextUrl.origin}/clientportal/login`,
       } : null,
@@ -49,12 +48,19 @@ export async function POST(request: NextRequest, { params }: Context) {
     const scopeError = await checkLeadBranchScope(auth, leadId);
     if (scopeError) return scopeError;
 
+    // Replacing an existing login stops the client's current password working, so it must be asked for.
+    const body = await request.json().catch(() => ({}));
+    if (!body?.reissue && await ClientPortalService.getCredentialDetails(leadId)) {
+      return NextResponse.json({ error: 'This client already has a portal login.', exists: true }, { status: 409 });
+    }
+
     const result = await ClientPortalService.generateCredentials(leadId, String(auth.id));
     return NextResponse.json({
       success: true,
       email: result.email,
       username: result.email,
       temporaryPassword: result.temporaryPassword,
+      emailSent: result.emailSent,
       generatedAt: result.generatedAt || null,
       loginUrl: `${request.nextUrl.origin}/clientportal/login`,
     });

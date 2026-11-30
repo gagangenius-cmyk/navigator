@@ -1,13 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import path from 'path';
-import { randomUUID } from 'crypto';
-import { put } from '@vercel/blob';
+import { assertLeadAccess } from '@/lib/leadAccess';
+import { privateFileError, savePrivateFile } from '@/lib/privateFiles';
 import { apiError, invalidRequest } from '@/lib/apiError';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
 
 export const runtime = 'nodejs';
 
-const MAX_FILE_SIZE = 20 * 1024 * 1024;
 
 export async function POST(request: NextRequest) {
   try {
@@ -22,18 +20,13 @@ export async function POST(request: NextRequest) {
     if (!(file instanceof File) || !operationsModule || !leadId) {
       return invalidRequest('A file, module, and leadId are required');
     }
-    if (file.size > MAX_FILE_SIZE) {
-      return NextResponse.json({ success: false, error: 'Files must be 20 MB or smaller' }, { status: 413 });
-    }
+    const accessError = await assertLeadAccess(auth, Number(leadId));
+    if (accessError) return accessError;
 
-    const extension = path.extname(file.name).replace(/[^.a-z0-9]/gi, '').slice(0, 12);
-    const fileName = `${randomUUID()}${extension}`;
-
-    // Serverless functions (Vercel) have a read-only filesystem, so files are
-    // stored in Vercel Blob rather than written to local disk.
-    const blob = await put(`operations/${operationsModule}/${leadId}/${fileName}`, file, {
-      access: 'public',
-    });
+    const content = Buffer.from(await file.arrayBuffer());
+    const problem = privateFileError(file.name, content);
+    if (problem) return NextResponse.json({ success: false, error: problem }, { status: 422 });
+    const url = await savePrivateFile({ leadId: Number(leadId), fileName: file.name, content, uploadedByType: 'staff', uploadedBy: Number(auth.id) });
 
     return NextResponse.json({
       success: true,
@@ -41,7 +34,7 @@ export async function POST(request: NextRequest) {
         name: file.name,
         size: file.size,
         type: file.type,
-        url: blob.url,
+        url,
       },
     });
   } catch (error: unknown) {
