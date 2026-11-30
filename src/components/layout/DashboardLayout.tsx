@@ -4,6 +4,9 @@ import { useEffect, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
+import ActivityTracker from '@/components/activity/ActivityTracker';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/contexts/AuthContext';
 import ViewModeToggle from '@/components/layout/ViewModeToggle';
 import { canAccessAdminPath, getDefaultAdminPathForUser } from '@/lib/roleAccess';
@@ -95,12 +98,10 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   const [globalSearchResults, setGlobalSearchResults] = useState<GlobalSearchResult[]>([]);
   const [globalSearchLoading, setGlobalSearchLoading] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
-  const [pendingAssignmentsCount, setPendingAssignmentsCount] = useState(0);
   const [foeSidebarOpen, setFoeSidebarOpen] = useState(false);
   // Sidebar groups behave as an accordion: one group open at a time, null = all collapsed.
   const [openNavGroup, setOpenNavGroup] = useState<string | null>(null);
   const [foeWorkloadPeriod, setFoeWorkloadPeriod] = useState<WorkloadPeriod>('all');
-  const [counselorWorkload, setCounselorWorkload] = useState<{ counselors: CounselorWorkload[]; unassignedLeads: number }>({ counselors: [], unassignedLeads: 0 });
 
   useEffect(() => {
     if (isLoading || !user || canAccessAdminPath(user, pathname)) return;
@@ -111,51 +112,30 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
   // to this user that are still pending. Polled on an interval rather than
   // just on mount, since assignments can arrive at any point in the session.
   const canSeeOpsAssignments = hasPermission('operations.view') || hasPermission('operations.manage') || hasPermission('operations.assign_activities');
-  useEffect(() => {
-    if (!canSeeOpsAssignments) return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch('/api/admin/ops-assignments?scope=mine&status=pending&limit=500');
-        if (!res.ok) return;
-        const result = await res.json();
-        if (!cancelled) setPendingAssignmentsCount(Number(result.count) || 0);
-      } catch {
-        // Silent — a badge count is a nice-to-have, not worth surfacing an error for.
-      }
-    };
-    load();
-    const interval = setInterval(load, 120_000);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, [canSeeOpsAssignments]);
+  const { data: assignments } = useQuery({
+    queryKey: ['ops-assignments', 'mine-pending', user?.id],
+    queryFn: () => apiClient<{ count?: number }>('/api/admin/ops-assignments?scope=mine&status=pending&limit=500'),
+    enabled: canSeeOpsAssignments,
+    refetchInterval: 120_000,
+    staleTime: 60_000,
+  });
+  const pendingAssignmentsCount = Number(assignments?.count) || 0;
 
   // FOE/CEO "Counselor Workload" sidebar — real-time assigned-lead counts per
   // counselor. Polled like the assignments badge above, since counts change
   // as leads get assigned/transferred throughout the day.
   const canSeeFoeWorkload = isFoeOrCeo(user);
-  useEffect(() => {
-    if (!canSeeFoeWorkload) return;
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const res = await fetch(`/api/admin/counselor-workload?period=${foeWorkloadPeriod}`);
-        if (!res.ok) return;
-        const result = await res.json();
-        if (!cancelled) {
-          setCounselorWorkload({
-            counselors: Array.isArray(result.counselors) ? result.counselors : [],
-            unassignedLeads: Number(result.unassignedLeads) || 0,
-          });
-        }
-      } catch {
-        // Silent — same reasoning as the assignments badge above.
-      }
-    };
-    load();
-    const interval = setInterval(load, 120_000);
-    return () => { cancelled = true; clearInterval(interval); };
-  }, [canSeeFoeWorkload, foeWorkloadPeriod]);
-
+  const { data: workload } = useQuery({
+    queryKey: ['counselor-workload', user?.id, foeWorkloadPeriod],
+    queryFn: () => apiClient<any>(`/api/admin/counselor-workload?period=${foeWorkloadPeriod}`),
+    enabled: canSeeFoeWorkload,
+    refetchInterval: 120_000,
+    staleTime: 60_000,
+  });
+  const counselorWorkload: { counselors: CounselorWorkload[]; unassignedLeads: number } = {
+    counselors: Array.isArray(workload?.counselors) ? workload.counselors : [],
+    unassignedLeads: Number(workload?.unassignedLeads) || 0,
+  };
 
   const navigationGroups: Array<{ title: string; items: NavItem[] }> = [
     {
@@ -163,6 +143,7 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
       items: [
         { name: 'Dashboard', href: getDefaultAdminPathForUser(user), icon: Home },
         { name: 'Analytics', href: '/admin/analytics', icon: TrendingUp, permission: 'analytics.view' },
+        { name: 'User Activity', href: '/admin/user-activity', icon: Activity, ceoOnly: true },
       ]
     },
     {
@@ -340,7 +321,6 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
         { name: 'Campaigns', href: '/admin/campaigns', icon: MessageSquare, permission: 'campaigns.manage' },
         { name: 'Email Templates', href: '/admin/email-templates', icon: Mail, permission: 'templates.manage' },
         { name: 'Counselor Mailboxes', href: '/admin/mailboxes', icon: Mail, permission: 'mailboxes.manage' },
-        { name: 'Legacy Modules', href: '/admin/legacy-modules', icon: Database, permission: 'settings.manage' },
         { name: 'Settings', href: '/admin/settings', icon: Settings, permission: 'settings.manage' },
       ]
     },
@@ -689,6 +669,7 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
         {/* Page content */}
         <main data-view-root className="flex-1 min-h-0 overflow-auto p-6">
           <ViewModeToggle />
+          <ActivityTracker />
           {children}
         </main>
       </div>

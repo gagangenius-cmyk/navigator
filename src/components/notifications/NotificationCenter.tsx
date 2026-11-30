@@ -3,6 +3,8 @@
 import { parseUtcTimestamp } from '@/lib/dubaiDate';
 import { resolveNotificationLink } from '@/lib/notificationLink';
 import { useState, useEffect } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { useRouter } from 'next/navigation';
 import { Bell, X, Check, Clock, Calendar, Users, AlertCircle, TrendingUp, Phone, Mail, MapPin, Target } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -87,19 +89,26 @@ export default function NotificationCenter() {
     }
   }, [user?.id]);
 
+  // One request serves the bell and the reminder tabs. TanStack Query shares it, pauses polling in
+  // hidden tabs, and keeps the last good result if a poll fails.
+  const { data: feed } = useQuery({
+    queryKey: ['notifications', userId],
+    queryFn: () => apiClient<any>('/api/notifications?limit=20'),
+    enabled: Boolean(userId),
+    refetchInterval: 30_000,
+  });
+
   useEffect(() => {
-    if (!userId) return;
-
-    fetchNotifications();
-    fetchUpcomingReminders();
-
-    const interval = window.setInterval(() => {
-      fetchNotifications();
-      fetchUpcomingReminders();
-    }, 30000);
-
-    return () => window.clearInterval(interval);
-  }, [userId]);
+    if (!feed) return;
+    const withLead = (item: any) => ({
+      ...item,
+      dmcForumLead: { id: item.leadId, fname: item.fname || '', lname: item.lname || '', email: item.email || '', phone: item.phone || '' },
+    });
+    setNotifications(feed.notifications || []);
+    setUnreadCount(feed.unreadCount || 0);
+    setUpcomingFollowUps((feed.upcomingFollowUps || []).map(withLead));
+    setUpcomingMeetings((feed.upcomingMeetings || []).map(withLead));
+  }, [feed]);
 
   // Live push on top of the poll above — when Pusher is configured, a new
   // notification arrives here the instant it's created (see the afterCreate
@@ -137,49 +146,6 @@ export default function NotificationCenter() {
       pusher.unsubscribe(notificationChannelName(userId));
     };
   }, [userId]);
-
-  const fetchNotifications = async () => {
-    try {
-      const response = await fetch(`/api/notifications?limit=20`);
-      // A failed poll (401/500) must not wipe the list and badge the user already has.
-      if (!response.ok) return;
-      const data = await response.json();
-      setNotifications(data.notifications || []);
-      setUnreadCount(data.unreadCount || 0);
-    } catch (error) {
-      console.error('Error fetching notifications:', error);
-    }
-  };
-
-  const fetchUpcomingReminders = async () => {
-    try {
-      const response = await fetch(`/api/notifications`);
-      if (!response.ok) return;
-      const data = await response.json();
-      setUpcomingFollowUps((data.upcomingFollowUps || []).map((followUp: any) => ({
-        ...followUp,
-        dmcForumLead: {
-          id: followUp.leadId,
-          fname: followUp.fname || '',
-          lname: followUp.lname || '',
-          email: followUp.email || '',
-          phone: followUp.phone || ''
-        }
-      })));
-      setUpcomingMeetings((data.upcomingMeetings || []).map((appointment: any) => ({
-        ...appointment,
-        dmcForumLead: {
-          id: appointment.leadId,
-          fname: appointment.fname || '',
-          lname: appointment.lname || '',
-          email: appointment.email || '',
-          phone: appointment.phone || ''
-        }
-      })));
-    } catch (error) {
-      console.error('Error fetching upcoming reminders:', error);
-    }
-  };
 
   const markAsRead = async (notificationIds: number[]) => {
     try {

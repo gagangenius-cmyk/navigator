@@ -16,7 +16,8 @@ const sequelize = new Sequelize(
       max: 5,
       min: 0,
       acquire: 30000,
-      idle: 10000
+      // Opening a connection costs several round trips to the database, so keep it a while.
+      idle: 60000
     },
     define: {
       timestamps: false,

@@ -1,3 +1,4 @@
+import { BLOCKED_MESSAGE, blockedAtSignIn } from '@/lib/webSession';
 import { NextRequest } from 'next/server';
 import { authenticateUser, generateMfaPendingToken } from '@/lib/auth';
 import { checkRateLimit, clearRateLimit, getClientIp, recordFailedAttempt } from '@/lib/rateLimiter';
@@ -33,6 +34,9 @@ export async function POST(request: NextRequest) {
       return mobileError('Invalid username or password', 401, 'invalid_credentials');
     }
     await clearRateLimit(rateLimitKey);
+    if (await blockedAtSignIn(authUser.id, request.headers)) {
+      return mobileError(BLOCKED_MESSAGE, 403, 'account_blocked');
+    }
 
     // MFA-enrolled employees get only a 5-minute pending token here; the app
     // trades it plus a TOTP code for the real session at /auth/verify-mfa.

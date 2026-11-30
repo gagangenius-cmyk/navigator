@@ -2,7 +2,9 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { Chip, DocChip, buttonClass, day, inputClass, money, postJson, primaryClass } from '@/components/operations/opsUi';
 import type { DocSummary } from '@/lib/opsDocStatus';
 import type { CaseRow, Stage } from '@/lib/opsCases';
@@ -33,8 +35,10 @@ const DOC_STATUS: Record<string, [string, string]> = {
 
 export default function OpsCasePage() {
   const { id } = useParams<{ id: string }>();
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState('');
+  const query = useQuery({ queryKey: ['ops-case', id], queryFn: () => apiClient<Data>(`/api/admin/ops/cases/${id}`) });
+  const data = query.data;
+  const error = query.error?.message || '';
+  const load = () => query.refetch();
   const [message, setMessage] = useState('');
   const [tab, setTab] = useState<(typeof TABS)[number]>('Overview');
   const [note, setNote] = useState('');
@@ -42,20 +46,6 @@ export default function OpsCasePage() {
   const [newItem, setNewItem] = useState('');
   const [newMandatory, setNewMandatory] = useState(true);
   const [busy, setBusy] = useState(false);
-
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/admin/ops/cases/${id}`);
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || 'Failed to load the case');
-      setData(result);
-      setError('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load the case');
-    }
-  }, [id]);
-
-  useEffect(() => { load(); }, [load]);
 
   const act = async (body: Record<string, unknown>, done: string): Promise<boolean> => {
     setBusy(true);
@@ -79,7 +69,7 @@ export default function OpsCasePage() {
     }
   };
 
-  if (error) return <div className="p-6 text-red-700">{error} <Link href="/admin/ops-cases" className={buttonClass}>Back to cases</Link></div>;
+  if (error && !data) return <div className="p-6 text-red-700">{error} <Link href="/admin/ops-cases" className={buttonClass}>Back to cases</Link></div>;
   if (!data) return <div className="p-6 text-gray-500">Loading case…</div>;
 
   const c = data.case;

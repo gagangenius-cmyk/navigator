@@ -106,13 +106,19 @@ async function computeDashboardData(
     : '';
   const apptReplacements = { today, uid: userId, branch: userBranch };
 
+  // Boundaries of the sales month (UAE days).
+  const [previousPeriod, currentPeriod] = await recentPeriods(2);
+  const thisMonthStart = currentPeriod.startDate;
+  const lastMonthStart = previousPeriod.startDate;
+  const lastMonthEnd = previousPeriod.endDate;
+
   // ── Lead Stats ───────────────────────────────────────────────────────────
   // Lead counts stay scoped to crm_forum_leads (a "lead" is still one row
   // regardless of how many contracts it has) - only the money figures below
   // need to come from crm_contract_ledger, which fans a lead with several
   // contracts out into several rows, so they're queried separately rather
   // than in this same COUNT(*) aggregate.
-  const [leadStats] = await sequelize.query<any>(`
+  const leadStatsQuery = sequelize.query<any>(`
     SELECT
       COUNT(*) AS totalLeads,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) = :today THEN 1 ELSE 0 END) AS todayLeads,
@@ -139,7 +145,7 @@ async function computeDashboardData(
   // the lead's own flat fields (which the express "Add Contract" flow never
   // touches). leadWhere's role/date conditions still apply unchanged since
   // `l` is still joined in.
-  const [moneyStats] = await sequelize.query<any>(`
+  const moneyStatsQuery = sequelize.query<any>(`
     SELECT
       COALESCE(SUM(cl.payTotal), 0) AS totalRevenue,
       COALESCE(SUM(cl.paidYet), 0) AS totalPaidAmount,
@@ -155,23 +161,15 @@ async function computeDashboardData(
   // payTotal (skipping ones flagged novat) rather than summing the raw,
   // tax-inclusive payment total. Branch comes from the contract's own
   // branchId (falls back to the lead's home branch for a legacy ledger row).
-  const revenueRows = await sequelize.query<any>(`
+  const revenueRowsQuery = sequelize.query<any>(`
     SELECT cl.payTotal, cl.novat, b.branch AS branchName, b.address AS branchAddress
     FROM crm_contract_ledger cl
     JOIN crm_forum_leads l ON l.id = cl.leadId
     LEFT JOIN crm_branch b ON b.id = cl.branchId
     ${leadWhere}
   `, { replacements: leadReplacements, type: QueryTypes.SELECT });
-  const totalRevenueExVat = (revenueRows as any[]).reduce((sum, row) => {
-    const payTotal = Number(row.payTotal || 0);
-    if (!payTotal) return sum;
-    if (Number(row.novat) === 1) return sum + payTotal;
-    const { rate } = getBranchTaxInfo(row.branchName || row.branchAddress);
-    return sum + payTotal / (1 + rate);
-  }, 0);
-
   // ── Appointment Stats ────────────────────────────────────────────────────
-  const [appointmentStats] = await sequelize.query<any>(`
+  const appointmentStatsQuery = sequelize.query<any>(`
     SELECT
       COUNT(*) AS totalAppointments,
       SUM(CASE WHEN DATE(a.date) = :today THEN 1 ELSE 0 END) AS todayAppointments,
@@ -182,13 +180,7 @@ async function computeDashboardData(
   `, { replacements: apptReplacements, type: QueryTypes.SELECT });
 
   // ── Trend: this sales period vs the previous one, same scope as above ─
-  // Boundaries of the sales month (UAE days).
-  const [previousPeriod, currentPeriod] = await recentPeriods(2);
-  const thisMonthStart = currentPeriod.startDate;
-  const lastMonthStart = previousPeriod.startDate;
-  const lastMonthEnd = previousPeriod.endDate;
-
-  const [leadTrendStats] = await sequelize.query<any>(`
+  const leadTrendStatsQuery = sequelize.query<any>(`
     SELECT
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) >= :thisMonthStart THEN 1 ELSE 0 END) AS thisMonthLeads,
       SUM(CASE WHEN DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) >= :thisMonthStart
@@ -202,7 +194,7 @@ async function computeDashboardData(
     ${roleOnlyWhere}
   `, { replacements: { thisMonthStart, lastMonthStart, lastMonthEnd, ...roleOnlyReplacements }, type: QueryTypes.SELECT });
 
-  const [apptTrendStats] = await sequelize.query<any>(`
+  const apptTrendStatsQuery = sequelize.query<any>(`
     SELECT
       SUM(CASE WHEN DATE(a.date) >= :thisMonthStart THEN 1 ELSE 0 END) AS thisMonthAppointments,
       SUM(CASE WHEN DATE(a.date) BETWEEN :lastMonthStart AND :lastMonthEnd THEN 1 ELSE 0 END) AS lastMonthAppointments
@@ -211,7 +203,7 @@ async function computeDashboardData(
   `, { replacements: { thisMonthStart, lastMonthStart, lastMonthEnd, uid: userId, branch: userBranch }, type: QueryTypes.SELECT });
 
   // ── Employee Stats ───────────────────────────────────────────────────────
-  const [employeeStats] = await sequelize.query<any>(
+  const employeeStatsQuery = sequelize.query<any>(
     `SELECT COUNT(*) AS totalEmployees FROM crm_employee WHERE COALESCE(status, 1) = 1${
       cat === 'branch_manager' && userBranch ? ' AND branch = :branch' : ''}`,
     { replacements: { branch: userBranch }, type: QueryTypes.SELECT }
@@ -219,7 +211,7 @@ async function computeDashboardData(
 
   // ── Opportunity Stats ────────────────────────────────────────────────────
   const opportunityBranchFilter = cat === 'branch_manager' && userBranch ? 'AND branchId = :branch' : '';
-  const [opportunityStats] = await sequelize.query<any>(`
+  const opportunityStatsQuery = sequelize.query<any>(`
     SELECT
       COUNT(*) AS totalOperations,
       SUM(CASE WHEN LOWER(COALESCE(status, '')) IN ('qualified','proposal','negotiation','in_progress') THEN 1 ELSE 0 END) AS activeOperations,
@@ -247,7 +239,7 @@ async function computeDashboardData(
     Object.assign(clientReplacements, dateRangeReplacements);
   }
   const clientWhere = clientRoleConditions.length ? `AND ${clientRoleConditions.join(' AND ')}` : '';
-  const [clientStats] = await sequelize.query<any>(`
+  const clientStatsQuery = sequelize.query<any>(`
     SELECT COUNT(DISTINCT w.lead_id) AS totalClients
     FROM crm_opportunity_workflow_reviews w
     INNER JOIN (
@@ -263,13 +255,13 @@ async function computeDashboardData(
   `, { replacements: clientReplacements, type: QueryTypes.SELECT });
 
   // ── Branch count ─────────────────────────────────────────────────────────
-  const [branchStats] = await sequelize.query<any>(
+  const branchStatsQuery = sequelize.query<any>(
     `SELECT COUNT(*) AS totalBranches FROM crm_branch`,
     { type: QueryTypes.SELECT }
   );
 
   // ── Recent Leads ─────────────────────────────────────────────────────────
-  const recentLeads = await sequelize.query<any>(`
+  const recentLeadsQuery = sequelize.query<any>(`
     SELECT
       l.id, l.fname, l.lname, l.email, l.phone, l.status, l.priority,
       l.country_interest, l.service_interest, l.created, l.regdate,
@@ -282,7 +274,7 @@ async function computeDashboardData(
   `, { replacements: leadReplacements, type: QueryTypes.SELECT });
 
   // ── Today's Appointments ─────────────────────────────────────────────────
-  const todayAppointments = await sequelize.query<any>(`
+  const todayAppointmentsQuery = sequelize.query<any>(`
     SELECT
       a.id, a.date, a.appointtime, a.leadid, a.booked, a.done, a.not_done,
       a.meeting_status, a.meeting_verified,
@@ -299,7 +291,7 @@ async function computeDashboardData(
   `, { replacements: apptReplacements, type: QueryTypes.SELECT });
 
   // ── Today's Follow-ups ────────────────────────────────────────────────────
-  const todayFollowUps = await sequelize.query<any>(`
+  const todayFollowUpsQuery = sequelize.query<any>(`
     SELECT
       r.id, r.lead_id, r.user_id, r.reminder_date, r.message, r.status, r.priority,
       l.fname, l.lname, l.phone, l.mobile,
@@ -321,7 +313,7 @@ async function computeDashboardData(
   `, { replacements: { today, uid: userId }, type: QueryTypes.SELECT });
 
   // ── Recent Appointments ───────────────────────────────────────────────────
-  const recentAppointments = await sequelize.query<any>(`
+  const recentAppointmentsQuery = sequelize.query<any>(`
     SELECT
       a.id, a.date, a.appointtime, a.leadid,
       l.fname, l.lname, l.phone,
@@ -336,7 +328,7 @@ async function computeDashboardData(
   `, { replacements: apptReplacements, type: QueryTypes.SELECT });
 
   // ── Status Breakdown ──────────────────────────────────────────────────────
-  const statusBreakdownRows = await sequelize.query<any>(`
+  const statusBreakdownRowsQuery = sequelize.query<any>(`
     SELECT COALESCE(l.status, 'Unknown') AS status, COUNT(*) AS count
     FROM crm_forum_leads l
     ${leadWhere}
@@ -354,7 +346,7 @@ async function computeDashboardData(
   // the tiles' total always accounts for every matching lead instead of
   // silently dropping ~25% of them.
   const priorityWhere = leadWhere ? `${leadWhere} AND l.status = 'Hot'` : `WHERE l.status = 'Hot'`;
-  const priorityBreakdown = await sequelize.query<any>(`
+  const priorityBreakdownQuery = sequelize.query<any>(`
     SELECT
       CASE WHEN l.priority IN ('P1','P2','P3','P4') THEN l.priority ELSE 'Other' END AS name,
       COUNT(*) AS value
@@ -365,7 +357,7 @@ async function computeDashboardData(
   `, { replacements: leadReplacements, type: QueryTypes.SELECT });
 
   // ── Source Breakdown ──────────────────────────────────────────────────────
-  const sourceBreakdown = await sequelize.query<any>(`
+  const sourceBreakdownQuery = sequelize.query<any>(`
     SELECT
       COALESCE(ms.name, l.market_source, 'Unknown') AS name,
       COUNT(*) AS value
@@ -378,7 +370,7 @@ async function computeDashboardData(
   `, { replacements: leadReplacements, type: QueryTypes.SELECT });
 
   // ── Branch Performance ─────────────────────────────────────────────────────
-  const branchPerformance = await sequelize.query<any>(`
+  const branchPerformanceQuery = sequelize.query<any>(`
     SELECT
       COALESCE(b.branch, 'Unassigned') AS branch,
       COUNT(l.id) AS leads,
@@ -392,7 +384,7 @@ async function computeDashboardData(
   `, { replacements: leadReplacements, type: QueryTypes.SELECT });
 
   // ── Top Employees ──────────────────────────────────────────────────────────
-  const topEmployees = await sequelize.query<any>(`
+  const topEmployeesQuery = sequelize.query<any>(`
     SELECT
       e.id AS id,
       COALESCE(e.name, 'Unassigned') AS name,
@@ -407,7 +399,7 @@ async function computeDashboardData(
   `, { replacements: leadReplacements, type: QueryTypes.SELECT });
 
   // ── Monthly Trend ──────────────────────────────────────────────────────────
-  const monthlyLeads = await sequelize.query<any>(`
+  const monthlyLeadsQuery = sequelize.query<any>(`
     SELECT
       DATE_FORMAT(COALESCE(l.created, l.regdate), '%Y-%m') AS month,
       COUNT(*) AS count
@@ -418,7 +410,7 @@ async function computeDashboardData(
   `, { replacements: { yearAgo, ...roleOnlyReplacements }, type: QueryTypes.SELECT });
 
   // ── Daily Trend (30 days) ──────────────────────────────────────────────────
-  const leadTrend = await sequelize.query<any>(`
+  const leadTrendQuery = sequelize.query<any>(`
     SELECT
       DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate)) AS date,
       COUNT(*) AS leads
@@ -427,6 +419,62 @@ async function computeDashboardData(
     GROUP BY DATE(COALESCE(DATE_ADD(l.created, INTERVAL 4 HOUR), l.regdate))
     ORDER BY date ASC
   `, { replacements: { monthAgo, ...roleOnlyReplacements }, type: QueryTypes.SELECT });
+
+  // Every query above is an independent read. Each one is a round trip to the database, so they are
+  // sent together (the pool limits how many are in flight) instead of one after another.
+  const [
+    [leadStats],
+    [moneyStats],
+    revenueRows,
+    [appointmentStats],
+    [leadTrendStats],
+    [apptTrendStats],
+    [employeeStats],
+    [opportunityStats],
+    [clientStats],
+    [branchStats],
+    recentLeads,
+    todayAppointments,
+    todayFollowUps,
+    recentAppointments,
+    statusBreakdownRows,
+    priorityBreakdown,
+    sourceBreakdown,
+    branchPerformance,
+    topEmployees,
+    monthlyLeads,
+    leadTrend,
+  ] = await Promise.all([
+    leadStatsQuery,
+    moneyStatsQuery,
+    revenueRowsQuery,
+    appointmentStatsQuery,
+    leadTrendStatsQuery,
+    apptTrendStatsQuery,
+    employeeStatsQuery,
+    opportunityStatsQuery,
+    clientStatsQuery,
+    branchStatsQuery,
+    recentLeadsQuery,
+    todayAppointmentsQuery,
+    todayFollowUpsQuery,
+    recentAppointmentsQuery,
+    statusBreakdownRowsQuery,
+    priorityBreakdownQuery,
+    sourceBreakdownQuery,
+    branchPerformanceQuery,
+    topEmployeesQuery,
+    monthlyLeadsQuery,
+    leadTrendQuery,
+  ]);
+
+  const totalRevenueExVat = (revenueRows as any[]).reduce((sum, row) => {
+    const payTotal = Number(row.payTotal || 0);
+    if (!payTotal) return sum;
+    if (Number(row.novat) === 1) return sum + payTotal;
+    const { rate } = getBranchTaxInfo(row.branchName || row.branchAddress);
+    return sum + payTotal / (1 + rate);
+  }, 0);
 
   // ── Compose response ──────────────────────────────────────────────────────
   const totalLeads    = n(leadStats?.totalLeads);

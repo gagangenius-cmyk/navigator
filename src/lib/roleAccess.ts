@@ -1,4 +1,4 @@
-import { isCeoOrDirectorOfSales } from './roleChecks';
+import { isCeo, isCeoOrDirectorOfSales } from './roleChecks';
 import { resolveModuleRoleKey } from './modulePermissions';
 
 type AccessUser = {
@@ -41,6 +41,8 @@ export const getDefaultAdminPathForUser = (user?: AccessUser | null) => {
 
 export const canAccessAdminPath = (user: AccessUser | null | undefined, pathname: string) => {
   if (!user) return false;
+  // CEO only, even for accounts holding every permission.
+  if (normalizePath(pathname) === '/admin/user-activity') return isCeo(user as never);
   if (user.permissions?.includes('all')) return true;
 
   const path = normalizePath(pathname);
@@ -173,7 +175,6 @@ export const canAccessAdminPath = (user: AccessUser | null | undefined, pathname
     { test: (value) => value === '/admin/email-templates', permissions: ['templates.manage'] },
     { test: (value) => value === '/admin/mailboxes', permissions: ['mailboxes.manage'] },
     { test: (value) => value === '/admin/mail', permissions: ['leads.view'] },
-    { test: (value) => value === '/admin/legacy-modules', permissions: ['settings.manage'] },
   ];
 
   if (permissionPathRules.some((rule) => rule.test(path) && hasAnyPermission(rule.permissions))) return true;

@@ -1,7 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { Chip, STAGE_COLORS, buttonClass, inputClass, postJson, primaryClass } from '@/components/operations/opsUi';
 import type { Stage } from '@/lib/opsCases';
 
@@ -23,8 +25,10 @@ const blankChecklist = (): Checklist => ({ name: '', isDefault: false, isActive:
 const blankStage = (sortOrder: number): Stage => ({ id: 0, name: '', sortOrder, color: 'gray', category: 'open', isInitial: 0, autoRule: null, requiresDocuments: 0, isActive: 1 });
 
 export default function OpsSetupPage() {
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState('');
+  const query = useQuery({ queryKey: ['ops-setup'], queryFn: () => apiClient<Data>('/api/admin/ops/setup') });
+  const data = query.data;
+  const error = query.error?.message || '';
+  const load = () => query.refetch();
   const [message, setMessage] = useState('');
   const [tab, setTab] = useState<(typeof TABS)[number]>('Program checklists');
   const [busy, setBusy] = useState(false);
@@ -36,21 +40,11 @@ export default function OpsSetupPage() {
   const [mode, setMode] = useState('auto');
   const [roleTypes, setRoleTypes] = useState<string[]>([]);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch('/api/admin/ops/setup');
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || 'Failed to load the setup');
-      setData(result);
-      setMode(result.assignmentMode);
-      setRoleTypes(String(result.opsRoleTypes).split(',').filter(Boolean));
-      setError('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load the setup');
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!data) return;
+    setMode(data.assignmentMode);
+    setRoleTypes(String(data.opsRoleTypes).split(',').filter(Boolean));
+  }, [data]);
 
   const save = async (body: Record<string, unknown>, done: string) => {
     setBusy(true);
@@ -68,7 +62,7 @@ export default function OpsSetupPage() {
     }
   };
 
-  if (error) return <div className="p-6 text-red-700">{error}</div>;
+  if (error && !data) return <div className="p-6 text-red-700">{error}</div>;
   if (!data) return <div className="p-6 text-gray-500">Loading setup…</div>;
 
   const activeLists = data.checklists.filter((c) => c.isActive);

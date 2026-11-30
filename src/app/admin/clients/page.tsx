@@ -5,7 +5,7 @@ import { localToday } from '@/lib/dubaiDate';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useSortableData } from '@/components/ui/sortable-th';
 import { RecordCard, RecordList, SortButtonRow } from '@/components/shared/ResponsiveRecordList';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { CrmClientsAttributes } from '@/models';
 import { Printer, DollarSign, X, AlertCircle, CheckCircle, Loader2, Receipt, KeyRound, FileCheck2, Send, FileText, Eye, UserRoundCog } from 'lucide-react';
 import { isCeo } from '@/lib/roleChecks';
@@ -15,6 +15,9 @@ import { useAuth } from '@/contexts/AuthContext';
 import { BANK_PAYMENT_OPTIONS, CARD_PAYMENT_OPTIONS } from '@/lib/paymentOptions';
 import { getLeadBranchDetails, printReceipt as printReceiptDocument } from '@/lib/receiptTemplate';
 import { useDebounce } from '@/hooks/useDebounce';
+import { keepPreviousData } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 // The client-list API joins each client's lead to its crm_branch record, so
@@ -81,7 +84,6 @@ export default function ClientsManagement() {
   const { user, currencyCode } = useAuth();
   const [clients, setClients]           = useState<ClientWithBranch[]>([]);
   const [balances, setBalances]         = useState<Map<number, BalanceRow>>(new Map());
-  const [loading, setLoading]           = useState(true);
   const [searchTerm, setSearchTerm]     = useState('');
   const [selectedClient, setSelectedClient] = useState<ClientWithBranch | null>(null);
   const [showModal, setShowModal]       = useState(false);
@@ -107,43 +109,30 @@ export default function ClientsManagement() {
   const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 0 });
   const debouncedSearchTerm = useDebounce(searchTerm, 350);
 
-  const fetchClients = useCallback(async () => {
-    try {
-      setLoading(true);
-      const params = new URLSearchParams({
-        page: String(pagination.page),
-        limit: String(pagination.limit),
-      });
-      if (debouncedSearchTerm) params.set('search', debouncedSearchTerm);
+  const listParams = new URLSearchParams({ page: String(pagination.page), limit: String(pagination.limit) });
+  if (debouncedSearchTerm) listParams.set('search', debouncedSearchTerm);
+  const list = useQuery({
+    queryKey: ['clients', user?.id, listParams.toString()],
+    queryFn: () => apiClient<{ data?: ClientWithBranch[]; pagination?: { total: number; totalPages: number } }>(`/api/admin/clients?${listParams}`),
+    placeholderData: keepPreviousData,
+  });
+  const loading = list.isPending;
 
-      const clientsRes = await fetch(`/api/admin/clients?${params}`);
-      if (clientsRes.ok) {
-        const result = await clientsRes.json();
-        setClients((result.data || []).map(normalizeClient));
-        setPagination((prev) => ({ ...prev, total: result.pagination?.total ?? 0, totalPages: result.pagination?.totalPages ?? 0 }));
-      }
-    } catch (error) {
-      console.error('Failed to load clients:', error);
-    } finally {
-      setLoading(false);
-    }
-  }, [pagination.page, pagination.limit, debouncedSearchTerm]);
-
-  useEffect(() => { fetchClients(); }, [fetchClients]);
-
-  // Balances are a separate, smaller aggregate dataset (not paginated with
-  // the client list) — fetched once on mount.
   useEffect(() => {
-    fetch('/api/admin/clients/balances')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((bResult) => {
-        if (!bResult) return;
-        const map = new Map<number, BalanceRow>();
-        (bResult.data || []).forEach((b: BalanceRow) => map.set(b.clientId, b));
-        setBalances(map);
-      })
-      .catch((error) => console.error('Failed to load client balances:', error));
-  }, []);
+    if (!list.data) return;
+    setClients((list.data.data || []).map(normalizeClient));
+    setPagination((prev) => ({ ...prev, total: list.data.pagination?.total ?? 0, totalPages: list.data.pagination?.totalPages ?? 0 }));
+  }, [list.data]);
+
+  // Balances are a separate, smaller aggregate dataset (not paginated with the client list).
+  const balanceList = useQuery({
+    queryKey: ['client-balances', user?.id],
+    queryFn: () => apiClient<{ data?: BalanceRow[] }>('/api/admin/clients/balances'),
+  });
+
+  useEffect(() => {
+    if (balanceList.data) setBalances(new Map((balanceList.data.data || []).map((b) => [b.clientId, b])));
+  }, [balanceList.data]);
 
   const { sorted: sortedClients, sortKey: clientSortKey, sortDirection: clientSortDirection, toggleSort: toggleClientSort } = useSortableData(
     clients,
@@ -802,7 +791,7 @@ export default function ClientsManagement() {
           clientName={`${transferClient.first_name} ${transferClient.last_name}`}
           currentCounselorId={Number(transferClient.case_manager) || null}
           onClose={() => setTransferClient(null)}
-          onTransferred={() => { setTransferClient(null); fetchClients(); }}
+          onTransferred={() => { setTransferClient(null); void list.refetch(); }}
         />
       )}
 

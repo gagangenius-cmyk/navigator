@@ -1,6 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import Link from 'next/link';
 import { formatDueDate } from '@/lib/installments';
 import type { ProjectionBuckets, ProjectionPeriods, ProjectionTotals } from '@/lib/projections';
@@ -37,26 +39,13 @@ function inPeriod(lead: Summary['leads'][number], period: Period, p: ProjectionP
 }
 
 export default function SalesProjectionOverview() {
-  const [data, setData] = useState<Summary | null>(null);
+  const summary = useQuery({ queryKey: ['projections-summary'], queryFn: () => apiClient<Summary>('/api/admin/projections/summary') });
+  const data = summary.data;
   const [period, setPeriod] = useState<Period>('month');
   const [counselorId, setCounselorId] = useState<number | null>(null);
-  const [error, setError] = useState('');
-  const [hidden, setHidden] = useState(false);
-
-  const load = useCallback(async () => {
-    setError('');
-    try {
-      const res = await fetch('/api/admin/projections/summary', { cache: 'no-store' });
-      if (res.status === 403) { setHidden(true); return; }
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to load sales projections');
-      setData(json);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load sales projections');
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  const error = data ? '' : summary.error?.message || '';
+  const load = () => { void summary.refetch(); };
+  const hidden = (summary.error as { status?: number } | null)?.status === 403;
 
   if (hidden) return null;
   if (error) {

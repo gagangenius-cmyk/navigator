@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import Link from 'next/link';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { formatDueDate } from '@/lib/installments';
@@ -38,30 +39,18 @@ function Tile({ label, value, hint, tone = 'text-slate-900' }: { label: string; 
 }
 
 export default function CollectionsOverview() {
-  const [data, setData] = useState<Overview | null>(null);
-  const [pnl, setPnl] = useState<Pnl | null>(null);
-  const [error, setError] = useState('');
-  const [hidden, setHidden] = useState(false);
-
-  const load = useCallback(async () => {
-    setError('');
-    try {
-      const res = await fetch('/api/admin/collections/overview', { cache: 'no-store' });
-      // Roles without any payment permission don't get this section at all.
-      if (res.status === 403) { setHidden(true); return; }
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Failed to load collection figures');
-      setData(json);
-      if (json.canViewPnl) {
-        const pnlRes = await fetch('/api/admin/accounts/pnl', { cache: 'no-store' });
-        if (pnlRes.ok) setPnl((await pnlRes.json()).summary);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load collection figures');
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  const overview = useQuery({ queryKey: ['collections-overview'], queryFn: () => apiClient<Overview>('/api/admin/collections/overview') });
+  const data = overview.data;
+  const pnlQuery = useQuery({
+    queryKey: ['accounts-pnl'],
+    queryFn: () => apiClient<{ summary: Pnl }>('/api/admin/accounts/pnl'),
+    enabled: Boolean(data?.canViewPnl),
+  });
+  const pnl = data?.canViewPnl ? pnlQuery.data?.summary || null : null;
+  const error = data ? '' : overview.error?.message || '';
+  const load = () => { void overview.refetch(); };
+  // Roles without any payment permission don't get this section at all.
+  const hidden = (overview.error as { status?: number } | null)?.status === 403;
 
   if (hidden) return null;
   if (error) {

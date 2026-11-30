@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
     if (isRead !== null) { conditions.push('n.is_read = :isRead'); replacements.isRead = isRead === 'true' ? 1 : 0; }
     if (priority) { conditions.push('n.priority = :priority'); replacements.priority = priority; }
 
-    const notificationRows = await sequelize.query<any>(`
+    const notificationsQuery = sequelize.query<any>(`
       SELECT n.*, e.name AS employeeName, e.email AS employeeEmail
       FROM crm_notifications n
       LEFT JOIN crm_employee e ON n.user_id = e.id
@@ -42,25 +42,15 @@ export async function GET(request: NextRequest) {
       LIMIT :limit
     `, { replacements, type: QueryTypes.SELECT });
 
-    const notifications = notificationRows.map((notification) => ({
-      ...notification,
-      isRead: Boolean(notification.is_read),
-      createdAt: notification.created_at,
-      updatedAt: notification.updated_at,
-      relatedId: notification.related_id,
-      relatedType: notification.related_type,
-      link: notification.link || null
-    }));
-
     // Get unread count
-    const [{ unreadCount }] = await sequelize.query<any>(`
+    const unreadQuery = sequelize.query<any>(`
       SELECT COUNT(*) AS unreadCount
       FROM crm_notifications
       WHERE user_id = :userId AND is_read = 0
     `, { replacements: { userId: Number(userId) }, type: QueryTypes.SELECT });
 
     // Get upcoming follow-ups and meetings
-    const upcomingFollowUps = await sequelize.query(`
+    const followUpsQuery = sequelize.query(`
       SELECT
         r.id,
         r.lead_id AS leadId,
@@ -80,7 +70,7 @@ export async function GET(request: NextRequest) {
       LIMIT 5
     `, { replacements: { userId: Number(userId) }, type: QueryTypes.SELECT });
 
-    const upcomingMeetings = await sequelize.query(`
+    const meetingsQuery = sequelize.query(`
       SELECT
         a.id,
         a.leadid AS leadId,
@@ -104,6 +94,20 @@ export async function GET(request: NextRequest) {
       ORDER BY scheduledAt ASC
       LIMIT 5
     `, { replacements: { userId: Number(userId) }, type: QueryTypes.SELECT });
+
+    const [notificationRows, [{ unreadCount }], upcomingFollowUps, upcomingMeetings] = await Promise.all([
+      notificationsQuery, unreadQuery, followUpsQuery, meetingsQuery,
+    ]);
+
+    const notifications = notificationRows.map((notification) => ({
+      ...notification,
+      isRead: Boolean(notification.is_read),
+      createdAt: notification.created_at,
+      updatedAt: notification.updated_at,
+      relatedId: notification.related_id,
+      relatedType: notification.related_type,
+      link: notification.link || null
+    }));
 
     return NextResponse.json({
       notifications,

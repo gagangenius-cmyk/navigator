@@ -1,5 +1,6 @@
 'use client';
 
+import { useQueryClient } from '@tanstack/react-query';
 import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 
 interface User {
@@ -31,6 +32,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -109,6 +111,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user, token]);
 
   const login = (userData: User, userToken: string) => {
+    queryClient.clear();
     setUser(userData);
     setToken(userToken);
     localStorage.setItem('user', JSON.stringify(userData));
@@ -132,6 +135,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setToken(null);
       localStorage.removeItem('user');
       localStorage.removeItem('token');
+      queryClient.clear();
     }
   };
 

@@ -1,42 +1,80 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { jwtVerify } from 'jose';
 import { getJwtSecret } from '@/lib/jwtSecret';
+import { checkSession, type SessionVerdict } from '@/lib/userActivity';
 
-// Edge-safe mirror of src/lib/auth.ts's verifyToken(): that file pulls in
-// jsonwebtoken + sequelize (Node-only), which can't run in middleware, so
-// this uses `jose` against the same HS256 secret/algorithm instead. Every
-// /admin page already re-checks auth client-side via ProtectedRoute
-// (src/components/auth/ProtectedRoute.tsx) and every API route re-checks via
-// requireAuth() (src/lib/apiAuth.ts) - this is a first line of defense so an
-// unauthenticated request never even reaches the admin page shell, not a
-// replacement for either.
+// Runs on the Node.js runtime (the Next 16 default for proxy), in front of /admin pages and the API.
+//  - /admin: no valid staff session, no page. Every page and API route still checks for itself.
+//  - Both: a session that was logged out or force-ended, or belongs to a blocked or deactivated
+//    user, is refused here. The token itself is stateless, so this is what makes ending it work.
+// It never adds a sign-in requirement to an API route: requests without a staff token (webhooks,
+// cron, client portal, public forms) pass straight through to the route's own checks.
 const encodedSecret = new TextEncoder().encode(getJwtSecret());
 
-async function hasValidStaffSession(request: NextRequest): Promise<boolean> {
-  const token = request.cookies.get('auth-token')?.value;
-  if (!token) return false;
+// Signing in or out must work with a dead cookie still in the browser; the client portal has its own.
+const UNCHECKED = [/^\/api\/auth\/(login|logout|verify-mfa)$/, /^\/api\/mobile\/auth\//, /^\/api\/clientportal/, /^\/api\/client-portal/];
 
+type StaffToken = { id: number; sid?: string; iat?: number };
+
+async function staffToken(request: NextRequest): Promise<StaffToken | null> {
+  // Same order as requireAuth(): cookie first, then Bearer.
+  const token = request.cookies.get('auth-token')?.value
+    || request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+  if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, encodedSecret, { algorithms: ['HS256'] });
-    // A client-portal token (src/lib/clientAuth.ts) carries principalType:'client'
-    // and must never satisfy the staff gate, matching requireAuth()'s own check.
-    return payload.principalType !== 'client';
+    // Client-portal and half-finished MFA tokens are not staff sessions.
+    if (payload.principalType === 'client' || payload.purpose || !payload.id) return null;
+    return payload as unknown as StaffToken;
   } catch {
-    return false;
+    return null;
   }
 }
 
-// Next.js 16 renamed the middleware convention to "proxy" - this file must
-// live at src/proxy.ts and export a function named `proxy` (or default).
+// A short cache keeps this to one query per session every few seconds, so ending a session
+// takes effect within CACHE_MS.
+const CACHE_MS = 10_000;
+const cache = new Map<string, { verdict: SessionVerdict; until: number }>();
+
+async function verdictFor(token: StaffToken): Promise<SessionVerdict> {
+  const key = `${token.id}:${token.sid || token.iat}`;
+  const cached = cache.get(key);
+  if (cached && cached.until > Date.now()) return cached.verdict;
+  try {
+    const verdict = await checkSession(token);
+    if (cache.size > 2000) cache.clear();
+    cache.set(key, { verdict, until: Date.now() + CACHE_MS });
+    return verdict;
+  } catch (error) {
+    // A database hiccup (or tables not created yet) must not sign the whole company out.
+    console.error('Session check failed:', error instanceof Error ? error.message : error);
+    return cached?.verdict ?? 'ok';
+  }
+}
+
 export async function proxy(request: NextRequest) {
-  if (await hasValidStaffSession(request)) {
-    return NextResponse.next();
+  const { pathname } = request.nextUrl;
+  const isPage = pathname.startsWith('/admin');
+  if (!isPage && UNCHECKED.some((pattern) => pattern.test(pathname))) return NextResponse.next();
+
+  const token = await staffToken(request);
+  if (!token) {
+    return isPage ? NextResponse.redirect(new URL('/login', request.url)) : NextResponse.next();
   }
 
-  const loginUrl = new URL('/login', request.url);
-  return NextResponse.redirect(loginUrl);
+  const verdict = await verdictFor(token);
+  if (verdict === 'ok') return NextResponse.next();
+
+  const response = isPage
+    ? NextResponse.redirect(new URL('/login', request.url))
+    : NextResponse.json(
+      { error: verdict === 'blocked' ? 'Your access has been blocked.' : 'Your session has ended. Please sign in again.', code: 'session_ended' },
+      { status: 401 },
+    );
+  response.cookies.set('auth-token', '', { httpOnly: true, maxAge: 0 });
+  return response;
 }
 
 export const config = {
-  matcher: ['/admin/:path*'],
+  matcher: ['/admin/:path*', '/api/:path*'],
 };

@@ -22,6 +22,9 @@ export interface User {
   wfh: number
   permissions: string[]
   mustChangePassword?: boolean
+  /** Browser session id and issue time, used to watch and end sessions (src/lib/userActivity.ts). */
+  sid?: string
+  iat?: number
 }
 
 export interface AuthUser extends User {
@@ -65,7 +68,8 @@ export function generateToken(user: User, expiresIn: jwt.SignOptions['expiresIn'
       roleName: user.roleName,
       photo: user.photo,
       wfh: user.wfh,
-      permissions: user.permissions
+      permissions: user.permissions,
+      ...(user.sid ? { sid: user.sid } : {})
     },
     JWT_SECRET,
     { expiresIn }

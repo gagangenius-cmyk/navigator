@@ -3,6 +3,7 @@ import { verifyMfaPendingToken, buildAuthSessionForEmployeeId } from '@/lib/auth
 import { verifyLoginCode } from '@/lib/mfa';
 import { checkRateLimit, recordFailedAttempt, clearRateLimit, getClientIp } from '@/lib/rateLimiter';
 import { captureError } from '@/lib/errorTracking';
+import { BLOCKED_MESSAGE, blockedAtSignIn, openWebSession } from '@/lib/webSession';
 
 // Second step of login for MFA-enrolled employees (see /api/auth/login,
 // which withholds the real auth-token cookie and issues a 5-minute
@@ -48,6 +49,9 @@ export async function POST(request: NextRequest) {
     if (!authUser) {
       return NextResponse.json({ message: 'Account is no longer active' }, { status: 401 });
     }
+    if (await blockedAtSignIn(authUser.id, request.headers)) {
+      return NextResponse.json({ message: BLOCKED_MESSAGE }, { status: 403 });
+    }
 
     const response = NextResponse.json({
       message: 'Login successful',
@@ -68,7 +72,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    response.cookies.set('auth-token', authUser.token, {
+    response.cookies.set('auth-token', await openWebSession(authUser, request.headers), {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',

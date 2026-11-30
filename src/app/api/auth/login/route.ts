@@ -3,6 +3,7 @@ import { authenticateUser, generateMfaPendingToken } from '@/lib/auth';
 import { checkRateLimit, recordFailedAttempt, clearRateLimit, getClientIp } from '@/lib/rateLimiter';
 import { isMfaEnabled } from '@/lib/mfa';
 import { captureError } from '@/lib/errorTracking';
+import { BLOCKED_MESSAGE, blockedAtSignIn, openWebSession, recordFailedSignIn } from '@/lib/webSession';
 
 export async function POST(request: NextRequest) {
   try {
@@ -32,12 +33,17 @@ export async function POST(request: NextRequest) {
 
     if (!authUser) {
       await recordFailedAttempt(rateLimitKey);
+      await recordFailedSignIn(String(username), request.headers);
       return NextResponse.json(
         { message: 'Invalid email or password' },
         { status: 401 }
       );
     }
     await clearRateLimit(rateLimitKey);
+
+    if (await blockedAtSignIn(authUser.id, request.headers)) {
+      return NextResponse.json({ message: BLOCKED_MESSAGE }, { status: 403 });
+    }
 
     // MFA-enrolled employees don't get the real session cookie yet — only a
     // short-lived pending token naming who they are, which
@@ -80,7 +86,7 @@ export async function POST(request: NextRequest) {
     });
 
     // Set token in HTTP-only cookie
-    response.cookies.set('auth-token', authUser.token, {
+    response.cookies.set('auth-token', await openWebSession(authUser, request.headers), {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',

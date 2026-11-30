@@ -5,6 +5,9 @@ import { dubaiToday } from '@/lib/dubaiDate';
 import CollectionsOverview from '@/components/dashboard/CollectionsOverview';
 import SalesProjectionOverview from '@/components/dashboard/SalesProjectionOverview';
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import { keepPreviousData } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { motion } from 'framer-motion';
 import { X, Send, MessageSquare, Phone, MapPin, Loader2 } from 'lucide-react';
 
@@ -197,20 +200,25 @@ export default function AdminDashboard() {
   const [remarkSaving, setRemarkSaving] = useState(false);
   const [remarkSuccess, setRemarkSuccess] = useState('');
 
+  // Server derives role/branch from the auth token — only the date range needs to be passed.
+  // Cached by TanStack Query: coming back to the dashboard shows the last figures at once while they refresh.
+  const dashboard = useQuery({
+    queryKey: ['dashboard', user?.id, dateRange.from, dateRange.to],
+    queryFn: () => apiClient<any>(`/api/admin/dashboard?${new URLSearchParams({ dateFrom: dateRange.from, dateTo: dateRange.to })}`),
+    enabled: Boolean(dateRange.from),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+
   useEffect(() => {
-    if (!dateRange.from) return;
-    const fetchDashboardData = async () => {
-      try {
-        setIsLoading(true);
-        // Server derives role/branch from the auth token — only the date
-        // range needs to be passed explicitly.
-        const params = new URLSearchParams({ dateFrom: dateRange.from, dateTo: dateRange.to });
-        const response = await fetch(`/api/admin/dashboard?${params.toString()}`);
-
-        if (response.ok) {
-          const data = await response.json();
-          console.log('✅ Real dashboard data received:', data);
-
+    const data = dashboard.data;
+    if (!data) {
+      if (dashboard.isError) {
+        setError('Failed to connect to dashboard');
+        setIsLoading(false);
+      }
+      return;
+    }
           const realStats = data.success && data.data ? data.data.stats : data;
           if (realStats) {
             setStats({
@@ -243,26 +251,13 @@ export default function AdminDashboard() {
             setTodayAppointmentsData(data.data?.todayAppointments || []);
             setTodayFollowUpsData(data.data?.todayFollowUps || []);
             
-            setLastUpdated(new Date().toLocaleString());
+            setLastUpdated(new Date(dashboard.dataUpdatedAt).toLocaleString());
             setError('');
           } else {
-            console.error('❌ Dashboard API error:', data.error);
             setError('Failed to load dashboard data');
           }
-        } else {
-          console.error('❌ Dashboard API response error');
-          setError('Failed to connect to dashboard');
-        }
-      } catch (error) {
-        console.error('❌ Error fetching dashboard data:', error);
-        setError('Network error loading dashboard');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchDashboardData();
-  }, [user?.id, dateRange.from, dateRange.to]);
+    setIsLoading(false);
+  }, [dashboard.data, dashboard.isError, dashboard.dataUpdatedAt]);
 
   const openLeadModal = useCallback((leadId: number, leadName: string, type: 'appointment' | 'followup') => {
     if (!leadId) return;

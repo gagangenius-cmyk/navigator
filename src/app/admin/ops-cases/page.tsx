@@ -1,7 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { apiClient } from '@/lib/apiClient';
 import { Chip, DocChip, buttonClass, day, inputClass, money, postJson, primaryClass } from '@/components/operations/opsUi';
 import { DOC_STATE_LABELS, type DocSummary } from '@/lib/opsDocStatus';
 import type { CaseRow, Stage } from '@/lib/opsCases';
@@ -20,8 +22,10 @@ interface Data {
 }
 
 export default function OpsCasesPage() {
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState('');
+  const query = useQuery({ queryKey: ['ops-cases'], queryFn: () => apiClient<Data>('/api/admin/ops/cases') });
+  const data = query.data;
+  const error = query.error?.message || '';
+  const load = () => query.refetch();
   const [message, setMessage] = useState('');
   const [view, setView] = useState<'list' | 'kanban'>('list');
   const [search, setSearch] = useState('');
@@ -34,20 +38,6 @@ export default function OpsCasesPage() {
   const [assignee, setAssignee] = useState('');
   const [dragging, setDragging] = useState<number | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const res = await fetch('/api/admin/ops/cases');
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error || 'Failed to load cases');
-      setData(result);
-      setError('');
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load cases');
-    }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
   const rows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (data?.cases || []).filter((c) =>
@@ -59,7 +49,7 @@ export default function OpsCasesPage() {
       && (!payment || (payment === 'due' ? Number(c.payBalance) > 0 : payment === 'overdue' ? c.nextInstallment?.overdue : Number(c.payBalance) <= 0)));
   }, [data, search, stage, program, docs, owner, payment]);
 
-  if (error) return <div className="p-6 text-red-700">{error} <button className={buttonClass} onClick={load}>Retry</button></div>;
+  if (error && !data) return <div className="p-6 text-red-700">{error} <button className={buttonClass} onClick={load}>Retry</button></div>;
   if (!data) return <div className="p-6 text-gray-500">Loading cases…</div>;
 
   const stageOf = (id: number) => data.stages.find((s) => s.id === id);
