@@ -1,7 +1,8 @@
 'use client';
 
 import { useQueryClient } from '@tanstack/react-query';
-import { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { createQueryFetch } from '@/lib/queryFetch';
+import { createContext, useContext, useState, useEffect, useLayoutEffect, ReactNode } from 'react';
 
 interface User {
   id: number;
@@ -38,7 +39,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
   const [currencyCode, setCurrencyCode] = useState('AED');
 
-  useEffect(() => {
+  // A layout effect, so this is in place before any screen's own data-loading effect runs.
+  useLayoutEffect(() => {
     const originalFetch = window.fetch.bind(window);
 
     const shouldRedirectForAuthFailure = (input: RequestInfo | URL) => {
@@ -64,8 +66,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.location.href = '/login';
     };
 
+    // Plain GET requests go through the TanStack Query cache (see src/lib/queryFetch.ts).
+    const queryFetch = createQueryFetch(queryClient, originalFetch, () => window.location);
+
     const authAwareFetch: typeof window.fetch = async (input, init) => {
-      const response = await originalFetch(input, init);
+      const response = await queryFetch(input, init);
       if (response.status === 401 && shouldRedirectForAuthFailure(input)) {
         redirectToLogin();
       }
@@ -79,7 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         window.fetch = originalFetch;
       }
     };
-  }, []);
+  }, [queryClient]);
 
   useEffect(() => {
     // Check for existing session on mount
