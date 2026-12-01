@@ -1,3 +1,4 @@
+import { logStatusChange } from '@/lib/leadRemarks';
 import { dubaiToday, dubaiTime } from '@/lib/dubaiDate';
 import { isCounsellor } from '@/lib/roleChecks';
 import { assertLeadAccess } from '@/lib/leadAccess';
@@ -75,7 +76,11 @@ export async function POST(request: NextRequest) {
     }
 
     if (completeFlow && stage === 'retained') {
-      return await handleCompleteFlow(leadId, data, lead);
+      const response = await handleCompleteFlow(leadId, data, lead);
+      if (response.ok) {
+        await logStatusChange({ leadId: Number(leadId), from: lead.status, to: 'opportunity_created', actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
+      }
+      return response;
     }
 
     const updateData: Record<string, unknown> = {
@@ -208,6 +213,10 @@ export async function POST(request: NextRequest) {
         `UPDATE crm_forum_leads SET ${safeKeys.map(k => `\`${k}\` = ?`).join(', ')} WHERE id = ?`,
         { replacements: [...safeKeys.map(k => updateData[k]), leadId] }
       );
+    }
+
+    if (safeKeys.includes('status')) {
+      await logStatusChange({ leadId: Number(leadId), from: lead.status, to: String(updateData.status), actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
     }
 
     return NextResponse.json({

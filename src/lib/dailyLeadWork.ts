@@ -141,13 +141,24 @@ export async function buildDailyWork(employeeId: number, endDate: string, days: 
   const changedThatDay = new Set<string>();
   rows.forEach((r) => { if (r.action === 'status_changed') changedThatDay.add(`${dubaiDayOfUtc(r.created_at)}:${r.lead_id}`); });
   const touchedThatDay = new Set<string>();
+  const followUpLeads = [...new Set(rows.filter((r) => FOLLOW_UP_TOUCH.has(r.action)).map((r) => r.lead_id))];
+  const changesSince = followUpLeads.length
+    ? await sequelize.query<{ lead_id: number; created_at: string; previous_value: string | null }>(
+      `SELECT lead_id, created_at, previous_value FROM crm_remarks
+       WHERE action = 'status_changed' AND lead_id IN (:ids) AND created_at >= :startUtc
+       ORDER BY created_at ASC, id ASC`,
+      { replacements: { ids: followUpLeads, startUtc }, type: QueryTypes.SELECT },
+    )
+    : [];
+  const changesByLead = new Map<number, typeof changesSince>();
+  changesSince.forEach((c) => changesByLead.set(c.lead_id, [...(changesByLead.get(c.lead_id) || []), c]));
   for (const row of rows) {
     if (!FOLLOW_UP_TOUCH.has(row.action)) continue;
     const dayKey = dubaiDayOfUtc(row.created_at);
     const key = `${dayKey}:${row.lead_id}`;
     if (changedThatDay.has(key) || touchedThatDay.has(key)) continue;
     touchedThatDay.add(key);
-    const status = (row.currentStatus || '').trim() || '(no status)';
+    const status = statusAt(changesByLead.get(row.lead_id) || [], row.created_at, row.currentStatus);
     const day = daily.get(dayKey);
     totals.statusChanges += 1;
     if (day) day.statusChanges += 1;
@@ -198,6 +209,15 @@ export async function buildDailyWork(employeeId: number, endDate: string, days: 
     statusChanges,
     truncated: rows.length >= ROW_LIMIT,
   };
+}
+
+/**
+ * The status a lead had at a given moment: what the first later status change moved it away from, otherwise its
+ * current status. `laterChanges` is that lead's status changes, oldest first.
+ */
+export function statusAt(laterChanges: Array<{ created_at: string; previous_value: string | null }>, at: string, current: string | null): string {
+  const next = laterChanges.find((c) => String(c.created_at) > String(at));
+  return ((next ? next.previous_value : current) || '').trim() || '(no status)';
 }
 
 // ---- The one-column "daily sheet" a counselor sends in (FTD = for the day, MTD = month to date) ----

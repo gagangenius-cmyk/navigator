@@ -1,3 +1,4 @@
+import { logStatusChange } from '@/lib/leadRemarks';
 import { dubaiToday, dubaiTime } from '@/lib/dubaiDate';
 import { NextRequest, NextResponse } from 'next/server';
 import { QueryTypes } from 'sequelize';
@@ -196,6 +197,7 @@ export async function POST(request: NextRequest) {
 
     // Update lead assignment if reassignment is approved or auto-approved
     if (body.autoApprove) {
+      const [beforeRows] = await sequelize.query('SELECT status FROM crm_forum_leads WHERE id = ? LIMIT 1', { replacements: [body.leadId] });
       await sequelize.query(`
         UPDATE crm_forum_leads 
         SET assignTo = ?, Counsilor = ?, last_updated = ?, last_updtd_time = ?, status = ?
@@ -223,6 +225,7 @@ export async function POST(request: NextRequest) {
         actorId: auth.id,
         actorRole: auth.roleName || auth.type,
       });
+      await logStatusChange({ leadId: Number(body.leadId), from: (beforeRows as any[])[0]?.status, to: body.newStatus, actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
     }
 
     // Get the created reassignment with details
@@ -351,7 +354,7 @@ export async function PUT(request: NextRequest) {
         const reassign = (reassignmentData as any)[0];
 
         const [priorOwnerRows] = await sequelize.query(
-          'SELECT assignTo FROM crm_forum_leads WHERE id = ? LIMIT 1',
+          'SELECT assignTo, status FROM crm_forum_leads WHERE id = ? LIMIT 1',
           { replacements: [reassign.leadId] }
         );
         const priorOwner = (priorOwnerRows as any[])[0]?.assignTo;
@@ -382,6 +385,7 @@ export async function PUT(request: NextRequest) {
           actorId: auth.id,
           actorRole: auth.roleName || auth.type,
         });
+        await logStatusChange({ leadId: Number(reassign.leadId), from: (priorOwnerRows as any[])[0]?.status, to: reassign.newStatus, actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
       }
     }
 

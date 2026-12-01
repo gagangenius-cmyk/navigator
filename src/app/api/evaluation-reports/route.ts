@@ -1,3 +1,4 @@
+import { logStatusChange } from '@/lib/leadRemarks';
 import { NextRequest, NextResponse } from 'next/server';
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '@/lib/sequelize';
@@ -67,10 +68,15 @@ export async function POST(request: NextRequest) {
     generatedBy: auth.id,
   });
 
+  const [before] = await sequelize.query<{ status: string | null }>(
+    'SELECT status FROM crm_forum_leads WHERE id = :leadId LIMIT 1',
+    { replacements: { leadId }, type: QueryTypes.SELECT },
+  );
   await sequelize.query(
     `UPDATE crm_forum_leads SET status = 'evaluation_report_generated', status_date = NOW() WHERE id = :leadId`,
     { replacements: { leadId } },
   );
+  await logStatusChange({ leadId, from: before?.status, to: 'evaluation_report_generated', actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
 
   return NextResponse.json(report, { status: 201 });
 }

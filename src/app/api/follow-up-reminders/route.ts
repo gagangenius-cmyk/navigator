@@ -435,9 +435,13 @@ export async function PUT(request: NextRequest) {
         );
     }
 
+    // Only an open follow-up can be closed: a double click must not log the same one twice.
     const reminder = await CrmcFollowUpReminders.update(updateData, {
-      where: { id: parseInt(reminderId) }
+      where: { id: parseInt(reminderId), [Op.or]: [{ status: null }, { status: { [Op.in]: ['pending', 'rescheduled'] } }] }
     });
+    if (!reminder[0]) {
+      return NextResponse.json({ error: 'This follow-up is already closed' }, { status: 409 });
+    }
     await syncLeadFollowup(existing.lead_id);
 
     // Completing/rescheduling a follow-up is the actual client call - log it so

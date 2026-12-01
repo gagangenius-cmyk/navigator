@@ -1,3 +1,5 @@
+import { QueryTypes } from 'sequelize';
+import { logStatusChange } from '@/lib/leadRemarks';
 import { dubaiToday, dubaiTime } from '@/lib/dubaiDate';
 import { NextRequest, NextResponse } from 'next/server';
 import { sequelize } from '@/lib/sequelize';
@@ -253,6 +255,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     if (body.status === 'won' || body.status === 'lost') {
       const leadStatus = body.status === 'won' ? 'retained' : 'lost';
       
+      const [leadBefore] = await sequelize.query<{ id: number; status: string | null }>(
+        'SELECT l.id, l.status FROM crm_forum_leads l JOIN crm_opportunities o ON o.leadId = l.id WHERE o.id = ? LIMIT 1',
+        { replacements: [opportunityId], type: QueryTypes.SELECT },
+      );
       await sequelize.query(`
         UPDATE crm_forum_leads 
         SET status = ?, convet = ?, opportunity_status = ?, conversion_date = ?, 
@@ -270,6 +276,8 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
           opportunityId
         ]
       });
+
+      await logStatusChange({ leadId: Number(leadBefore?.id), from: leadBefore?.status, to: leadStatus, actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
 
       if (body.status === 'won') {
         const existingOpportunity = (existingResult as any[])[0];
@@ -377,6 +385,10 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     // hard-delete all 9 child tables then the opportunity itself in one
     // transaction; none of that is needed once nothing is ever physically
     // removed.
+    const [revertedBefore] = await sequelize.query<{ status: string | null }>(
+      'SELECT status FROM crm_forum_leads WHERE id = ? LIMIT 1',
+      { replacements: [opportunity.leadId], type: QueryTypes.SELECT },
+    );
     const transaction = await sequelize.transaction();
     try {
       await sequelize.query(
@@ -405,6 +417,7 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
       await transaction.rollback();
       throw err;
     }
+    await logStatusChange({ leadId: Number(opportunity.leadId), from: revertedBefore?.status, to: 'New', actorId: Number(currentUser.id), actorRole: currentUser.roleName || currentUser.type });
 
     return NextResponse.json({
       success: true,

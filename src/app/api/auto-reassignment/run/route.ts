@@ -4,7 +4,7 @@ import { CrmcForumLeads, CrmcLeadReassignments, CrmEmployee } from '@/models';
 import { sequelize } from '@/lib/sequelize';
 import { Op, QueryTypes } from 'sequelize';
 import { requireAuth, isAuthError } from '@/lib/apiAuth';
-import { recordLeadAssignment } from '@/lib/leadRemarks';
+import { recordLeadAssignment, logStatusChange } from '@/lib/leadRemarks';
 
 type Rule = {
   id: number;
@@ -131,6 +131,7 @@ export async function POST(request: NextRequest) {
           actorId: auth.id,
           actorRole: `${auth.roleName || auth.type} (auto-reassignment rule: ${rule.rule_name})`,
         });
+        await logStatusChange({ leadId: lead.id, from: lead.status, to: 'reassigned', actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
 
         reassigned++;
       }

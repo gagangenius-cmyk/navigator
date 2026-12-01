@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { logStatusChange } from '@/lib/leadRemarks';
 import { uniqueReceiptNumber } from '@/lib/receiptNumber';
 import { dubaiToday, dubaiTime } from '@/lib/dubaiDate';
 import { assertLeadAccess } from '@/lib/leadAccess';
@@ -505,6 +506,14 @@ export async function POST(request: NextRequest) {
     }
 
     await transaction.commit();
+
+    await logStatusChange({
+      leadId: Number(lead.id),
+      from: lead.status,
+      to: newPayBalance <= 0 ? 'fully_paid' : 'partially_paid',
+      actorId: Number(auth.id),
+      actorRole: auth.roleName || auth.type,
+    });
 
     // The payment is already committed: a plan lookup problem must not fail the request.
     let installmentPlan = [];

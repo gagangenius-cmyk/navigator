@@ -89,6 +89,31 @@ export async function logLeadRemark({
   }
 }
 
+/**
+ * Logs a lead status change made as part of another action (payment, conversion, report, reassignment), so it
+ * reaches the daily work report and Today's Activity. Does nothing when the status did not actually change.
+ */
+export async function logStatusChange({ leadId, from, to, actorId = null, actorRole = null }: {
+  leadId: number;
+  from: string | null | undefined;
+  to: string | null | undefined;
+  actorId?: number | null;
+  actorRole?: string | null;
+}): Promise<void> {
+  const before = String(from || '').trim();
+  const after = String(to || '').trim();
+  if (!Number(leadId) || !after || before.toLowerCase() === after.toLowerCase()) return;
+  await logLeadRemark({
+    leadId: Number(leadId),
+    action: 'status_changed',
+    remark: `Status changed from ${before || 'New'} to ${after}`,
+    previousValue: before || 'New',
+    newValue: after,
+    actorId,
+    actorRole,
+  });
+}
+
 interface AddLeadRemarkInput {
   leadId: number;
   text: unknown;
