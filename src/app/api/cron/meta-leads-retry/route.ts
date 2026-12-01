@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/sequelize';
 import { retryFailedDeliveries } from '@/lib/meta/processor';
 import { retryFailedCtwaLeads } from '@/lib/meta/ctwa-leads';
+import { withCronRunLog } from '@/lib/cronRunLog';
 
 let dbReady = false;
 async function ensureDB() {
@@ -39,11 +40,11 @@ export async function POST(request: NextRequest) {
 
   await ensureDB();
 
-  const result = await retryFailedDeliveries();
+  const result = await withCronRunLog('meta_leads_retry', () => retryFailedDeliveries());
   console.log(`[Cron] meta-leads-retry: processed=${result.processed} errors=${result.errors}`);
 
   // Click-to-WhatsApp referrals that failed to become leads (see ctwa-leads.ts).
-  const ctwa = await retryFailedCtwaLeads().catch((error) => {
+  const ctwa = await withCronRunLog('ctwa_leads_retry', () => retryFailedCtwaLeads()).catch((error) => {
     console.error('[Cron] ctwa retry failed:', error);
     return { processed: 0, errors: 1 };
   });

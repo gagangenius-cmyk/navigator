@@ -11,7 +11,8 @@ const sequelize = new Sequelize(
   {
     dialect: 'mysql',
     dialectModule: mysql,
-    logging: process.env.NODE_ENV === 'development' ? console.log : false,
+    // Printing every query drowns the terminal; set SQL_LOG=true when you need to see them.
+    logging: process.env.SQL_LOG === 'true' ? console.log : false,
     pool: {
       max: 5,
       min: 0,

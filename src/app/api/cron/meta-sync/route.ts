@@ -2,6 +2,7 @@ import { cronSecretMatches } from '@/lib/cronAuth';
 import { NextRequest, NextResponse } from 'next/server';
 import { connectDB } from '@/lib/sequelize';
 import { runMetaAutoSync } from '@/lib/meta/sync';
+import { withCronRunLog } from '@/lib/cronRunLog';
 
 // Full sync (campaigns, forms + auto-mapping, missed-lead backfill) can take a while
 export const maxDuration = 300;
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest) {
   }
 
   await ensureDB();
-  const summary = await runMetaAutoSync();
+  const summary = await withCronRunLog('meta_auto_sync', () => runMetaAutoSync());
   return NextResponse.json(summary, { status: summary.ok || summary.skipped ? 200 : 502 });
 }
 

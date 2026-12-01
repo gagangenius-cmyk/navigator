@@ -4,6 +4,12 @@ export async function register() {
       throw new Error('JWT_SECRET must be set in production. Set it in .env.production before starting the server.');
     }
 
+    // A local dev server shares the live database with the deployed site, which already runs these jobs (vercel.json).
+    if (process.env.NODE_ENV === 'development' && process.env.ENABLE_LOCAL_CRONS !== 'true') {
+      console.log('Background jobs are off in local development. Set ENABLE_LOCAL_CRONS=true to run them.');
+      return;
+    }
+
     const { startRenewalReminderCron } = await import('@/lib/renewal-reminder-cron');
     await startRenewalReminderCron();
 
