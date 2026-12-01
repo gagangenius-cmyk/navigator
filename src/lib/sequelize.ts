@@ -17,8 +17,8 @@ const sequelize = new Sequelize(
       max: 5,
       min: 0,
       acquire: 30000,
-      // Opening a connection costs several round trips to the database, so keep it a while.
-      idle: 60000
+      // Many serverless instances share the database's 151 connections, so let unused ones go quickly.
+      idle: 10000
     },
     define: {
       timestamps: false,
@@ -45,8 +45,10 @@ const connectDB = async () => {
       console.warn('Template scope columns not ensured:', (scopeError as Error).message);
     }
   } catch (error) {
+    // Fail only this request. Exiting the process would also kill every other request this instance is serving
+    // (including logins) because of one connection timeout; the next request simply tries again.
     console.error('❌ Unable to connect to the database:', error);
-    process.exit(1);
+    throw error;
   }
 };
 
