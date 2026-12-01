@@ -178,6 +178,8 @@ const [profileDropdownOpen, setProfileDropdownOpen] = useState(false);
       items: [
         { name: 'Reports Panel', href: '/admin/reports/panel', icon: BarChart3, permission: 'reports.view' },
         { name: 'Lead Reports', href: '/admin/reports/lead-status', icon: Users, permission: 'reports.view' },
+        // Shown to CEO / Director of Sales / Team Leader only (see canAccessAdminPath).
+        { name: 'Sales Projections', href: '/admin/reports/sales-projections', icon: TrendingUp },
         { name: 'Lead Source Analytics', href: '/admin/reports/lead-source-analytics', icon: TrendingUp, permission: 'reports.view' },
         { name: 'Lead Performance', href: '/admin/reports/lead-performance', icon: Award, permission: 'reports.view' },
         { name: 'Conversion Funnel', href: '/admin/reports/lead-conversion-funnel', icon: Target, permission: 'reports.view' },

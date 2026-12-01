@@ -8,6 +8,7 @@ vi.mock('@/lib/apiAuth', () => ({ requireAuth: () => ({ id: 45, roleName: 'CEO' 
 vi.mock('@/lib/auditLog', () => ({ logAudit: vi.fn() }));
 vi.mock('@/lib/errorTracking', () => ({ captureError: vi.fn() }));
 vi.mock('@/lib/userActivity', () => ({ ensureActivityTables: vi.fn() }));
+vi.mock('@/lib/activityReport', () => ({ buildAttendance: vi.fn(), buildSignInLog: vi.fn() }));
 
 import { POST } from '@/app/api/admin/user-activity/route';
 

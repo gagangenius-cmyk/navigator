@@ -1,5 +1,6 @@
 'use client'
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useState, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
@@ -265,10 +266,12 @@ export default function OpsReportPage() {
             <p className="text-gray-600">Comprehensive operations and application reports</p>
           </div>
           <div className="flex space-x-2">
-            <Button variant="outline" onClick={exportReport}>
-              <Download className="h-4 w-4 mr-2" />
-              Export All
-            </Button>
+            <ExportOnly>
+              <Button variant="outline" onClick={exportReport}>
+                <Download className="h-4 w-4 mr-2" />
+                Export All
+              </Button>
+            </ExportOnly>
             <Button onClick={generateReport}>
               <FileText className="h-4 w-4 mr-2" />
               Generate Report
@@ -378,9 +381,11 @@ export default function OpsReportPage() {
                   <Badge className="bg-blue-100 text-blue-800">
                     {(() => { const d = new Date(report.startDate); return isNaN(d.getTime()) ? report.startDate : d.toLocaleDateString(); })()} - {(() => { const d = new Date(report.endDate); return isNaN(d.getTime()) ? report.endDate : d.toLocaleDateString(); })()}
                   </Badge>
-                  <Button variant="outline" size="sm" onClick={exportReport}>
-                    <Download className="h-4 w-4" />
-                  </Button>
+                  <ExportOnly>
+                    <Button variant="outline" size="sm" onClick={exportReport}>
+                      <Download className="h-4 w-4" />
+                    </Button>
+                  </ExportOnly>
                 </div>
               </div>
             </CardHeader>

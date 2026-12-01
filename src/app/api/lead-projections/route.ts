@@ -7,7 +7,7 @@ import { resolveBranchCurrency } from '@/lib/branchCurrency';
 import { dubaiToday } from '@/lib/dubaiDate';
 import { logAudit } from '@/lib/auditLog';
 import { addLeadRemark, logLeadRemark, type LeadRemarkAction } from '@/lib/leadRemarks';
-import { validateProjection } from '@/lib/projections';
+import { LOSS_REASONS, REMOVE_REASONS, validateProjection, validateReason } from '@/lib/projections';
 import { ensureProjectionTable, findProjections } from '@/lib/projectionsServer';
 import type { User } from '@/lib/auth';
 
@@ -72,6 +72,10 @@ export async function PUT(request: NextRequest) {
     const note = String(body.note || '').trim().slice(0, 500) || null;
     await ensureProjectionTable();
 
+    const delayReason = String(body.delayReason || '');
+    const delayNote = String(body.delayNote || '').trim().slice(0, 500);
+    const today = dubaiToday();
+
     const result = await sequelize.transaction(async (transaction) => {
       // Locking the lead keeps it to one open projection when two people save together.
       const [lead] = await sequelize.query<{ branch: number | null; assignTo: number | null; Counsilor: number | null }>(
@@ -87,12 +91,20 @@ export async function PUT(request: NextRequest) {
         { replacements: { leadId }, type: QueryTypes.SELECT, transaction },
       );
       const values = { leadId, employeeId, amount, currency, date, note, userId: auth.id };
+      // The expected date passed without a sale: moving it needs the reason it did not come in.
+      const missed = Boolean(open && open.date < today);
+      if (missed) {
+        const problem = validateReason(delayReason, delayNote);
+        if (problem) return { problem: `The expected date has passed. ${problem}` };
+      }
+      const delay = missed ? [delayReason, delayNote].filter(Boolean).join(' - ') : null;
       if (open) {
         await sequelize.query(
           `UPDATE crm_lead_projections
-           SET employee_id = :employeeId, amount = :amount, currency = :currency, projected_date = :date, note = :note
+           SET employee_id = :employeeId, amount = :amount, currency = :currency, projected_date = :date, note = :note,
+               delay_count = delay_count + :delayed, delay_reason = COALESCE(:delay, delay_reason)
            WHERE id = :id`,
-          { replacements: { ...values, id: open.id }, transaction },
+          { replacements: { ...values, id: open.id, delayed: missed ? 1 : 0, delay }, transaction },
         );
       } else {
         await sequelize.query(
@@ -101,14 +113,16 @@ export async function PUT(request: NextRequest) {
           { replacements: values, transaction },
         );
       }
-      return { previous: open || null, currency };
+      return { previous: open || null, currency, delay };
     });
     if (!result) return NextResponse.json({ error: 'Lead not found' }, { status: 404 });
+    if ('problem' in result) return NextResponse.json({ error: result.problem }, { status: 422 });
 
-    const text = `Sales projection ${result.previous ? 'changed to' : 'set:'} ${result.currency} ${amount} by ${date}${note ? ` - ${note}` : ''}`;
+    const text = `Sales projection ${result.previous ? 'changed to' : 'set:'} ${result.currency} ${amount} by ${date}${note ? ` - ${note}` : ''}${result.delay ? ` (missed ${result.previous?.date}: ${result.delay})` : ''}`;
     await record(auth, leadId, result.previous ? 'projection_changed' : 'projection_added', text, amount);
     // Anything typed about a lead is also a Lead Remark.
     await addLeadRemark({ leadId, text: note, actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
+    if (result.delay) await addLeadRemark({ leadId, text: delayNote, actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
     await logAudit({
       entityType: 'lead_projection',
       entityId: leadId,
@@ -117,7 +131,7 @@ export async function PUT(request: NextRequest) {
       actorId: auth.id,
       actorRole: auth.roleName || auth.type || null,
       before: result.previous ? { amount: result.previous.amount, date: result.previous.date } : undefined,
-      after: { amount, date },
+      after: { amount, date, ...(result.delay ? { delayReason: result.delay } : {}) },
     });
     return NextResponse.json({ success: true });
   } catch (error) {
@@ -140,6 +154,14 @@ export async function PATCH(request: NextRequest) {
     }
     const denied = await assertLeadAccess(auth, leadId);
     if (denied) return denied;
+
+    // A sale that did not happen, or an entry taken out, must say why.
+    const reason = status === 'won' ? null : String(body.reason || '');
+    const reasonNote = status === 'won' ? null : String(body.reasonNote || '').trim() || null;
+    if (status !== 'won') {
+      const problem = validateReason(reason, reasonNote, status === 'lost' ? LOSS_REASONS : REMOVE_REASONS);
+      if (problem) return NextResponse.json({ error: problem }, { status: 422 });
+    }
     await ensureProjectionTable();
 
     const [open] = await sequelize.query<{ id: number; amount: string; currency: string }>(
@@ -151,15 +173,26 @@ export async function PATCH(request: NextRequest) {
     const [, info] = await sequelize.query(
       `UPDATE crm_lead_projections p JOIN crm_forum_leads l ON l.id = p.lead_id
        SET p.status = :status, p.closed_at = UTC_TIMESTAMP(), p.closed_by = :userId,
+           p.close_reason = :reason, p.close_note = :reasonNote,
            p.employee_id = COALESCE(NULLIF(l.assignTo, 0), p.employee_id)
        WHERE p.id = :id AND p.status = 'open'`,
-      { replacements: { status, userId: auth.id, id: open.id }, type: QueryTypes.UPDATE },
+      { replacements: { status, userId: auth.id, id: open.id, reason, reasonNote }, type: QueryTypes.UPDATE },
     );
     if (Number((info as unknown as { affectedRows?: number })?.affectedRows ?? info ?? 0) < 1) {
       return NextResponse.json({ error: 'This projection was already closed' }, { status: 409 });
     }
     const label = status === 'cancelled' ? 'removed' : `marked ${status}`;
-    await record(auth, leadId, `projection_${status as 'won' | 'lost' | 'cancelled'}`, `Sales projection ${open.currency} ${Number(open.amount)} ${label}`, Number(open.amount));
+    await record(auth, leadId, `projection_${status as 'won' | 'lost' | 'cancelled'}`, `Sales projection ${open.currency} ${Number(open.amount)} ${label}${reason ? ` - reason: ${reason}` : ''}${reasonNote ? ` (${reasonNote})` : ''}`, Number(open.amount));
+    await addLeadRemark({ leadId, text: reasonNote, actorId: Number(auth.id), actorRole: auth.roleName || auth.type });
+    await logAudit({
+      entityType: 'lead_projection',
+      entityId: leadId,
+      action: `projection_${status}`,
+      summary: `Sales projection ${label}${reason ? `: ${reason}` : ''}`,
+      actorId: auth.id,
+      actorRole: auth.roleName || auth.type || null,
+      after: { status, reason, reasonNote },
+    });
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error('Error closing projection:', error);

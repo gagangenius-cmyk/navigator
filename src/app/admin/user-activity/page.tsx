@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '@/lib/apiClient';
 import { Chip, buttonClass, day, inputClass, postJson, primaryClass } from '@/components/operations/opsUi';
 import { formatDuration, type ActivitySettings } from '@/lib/activityRules';
+import CompanyActivity, { ACTIVITY_EVENT_LABEL as EVENT_LABEL } from '@/components/activity/CompanyActivity';
 
 interface Row {
   id: number; name: string; role: string | null; status: 'active' | 'idle' | 'offline'; onlineSessions: number;
@@ -22,10 +23,6 @@ interface Detail {
 const time = (value?: string | null) =>
   value ? new Date(value).toLocaleString('en-GB', { timeZone: 'Asia/Dubai', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
 const STATUS_COLOR = { active: 'green', idle: 'amber', offline: 'gray' };
-const EVENT_LABEL: Record<string, string> = {
-  login: 'Signed in', logout: 'Signed out', login_failed: 'Wrong password', login_blocked: 'Tried to sign in while blocked',
-  page: 'Opened page', network_changed: 'Network changed', forced_logout: 'Signed out by CEO', blocked: 'Blocked', unblocked: 'Unblocked',
-};
 // "Chrome on Windows" rather than the whole user-agent string.
 const device = (ua: string | null) => {
   if (!ua) return 'Unknown device';
@@ -36,6 +33,7 @@ const device = (ua: string | null) => {
 
 export default function UserActivityPage() {
   const [days, setDays] = useState(1);
+  const [tab, setTab] = useState<'live' | 'attendance' | 'log'>('live');
   const [selected, setSelected] = useState<number | null>(null);
   const [role, setRole] = useState('');
   const [onlyFlagged, setOnlyFlagged] = useState(false);
@@ -111,6 +109,14 @@ export default function UserActivityPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap gap-2" role="tablist">
+        {([['live', 'Live'], ['attendance', 'Attendance & work'], ['log', 'Sign-in & export log']] as const).map(([key, label]) => (
+          <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? primaryClass : buttonClass} onClick={() => setTab(key)}>{label}</button>
+        ))}
+      </div>
+
+      {tab !== 'live' ? <CompanyActivity view={tab} days={days} /> : (
+      <>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {cards.map(([label, value]) => (
           <div key={label} className="rounded-xl border border-gray-200 bg-white p-3 text-center">
@@ -225,6 +231,8 @@ export default function UserActivityPage() {
             {!detail.events.length && <div className="text-sm text-gray-500">Nothing recorded in this period.</div>}
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

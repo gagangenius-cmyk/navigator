@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useAuth } from '@/contexts/AuthContext';
@@ -294,9 +295,11 @@ export default function OpsDashboardPage() {
               <p className="text-sm text-gray-500">Client count by status and visa type — sourced from every won deal</p>
             </div>
           </div>
-          <button onClick={exportClients} className="text-sm px-3 py-1.5 border rounded-md flex items-center gap-1 hover:bg-gray-50 print:hidden">
-            <Download className="h-4 w-4" /> Download detail sheet
-          </button>
+          <ExportOnly>
+            <button onClick={exportClients} className="text-sm px-3 py-1.5 border rounded-md flex items-center gap-1 hover:bg-gray-50 print:hidden">
+              <Download className="h-4 w-4" /> Download detail sheet
+            </button>
+          </ExportOnly>
         </div>
         <div className="p-6 grid grid-cols-2 md:grid-cols-4 gap-4">
           {statCard('Total clients', clients.total, <Users className="h-6 w-6 text-blue-500" />, 'border-blue-500')}

@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { localToday } from '@/lib/dubaiDate';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useSortableData, SortableTh } from '@/components/ui/sortable-th';
@@ -449,13 +450,15 @@ export default function LeadReassignmentManager() {
               <div className="flex items-center justify-between">
                 <h3 className="text-lg font-semibold text-gray-900">Reassignment History</h3>
                 <div className="flex items-center space-x-2">
-                  <button
-                    onClick={exportHistory}
-                    className="flex items-center px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
-                  >
-                    <Download className="w-4 h-4 mr-2" />
-                    Export
-                  </button>
+                  <ExportOnly>
+                    <button
+                      onClick={exportHistory}
+                      className="flex items-center px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50"
+                    >
+                      <Download className="w-4 h-4 mr-2" />
+                      Export
+                    </button>
+                  </ExportOnly>
                   <button
                     onClick={() => setShowHistoryModal(false)}
                     className="text-gray-500 hover:text-gray-700"

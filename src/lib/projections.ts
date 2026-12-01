@@ -93,3 +93,95 @@ export function bucketProjections(
   }
   return buckets;
 }
+
+// ---- Why a projection did not come in ----
+export const LOSS_REASONS = [
+  'Price / budget',
+  'Chose another consultancy',
+  'Client not responding',
+  'Client not eligible',
+  'Documents or funds not ready',
+  'Client postponed',
+  'Client no longer interested',
+  'Other',
+] as const;
+export const REMOVE_REASONS = ['Added by mistake', 'Duplicate entry', 'Other'] as const;
+
+export const MAX_REASON_NOTE = 500;
+
+/** Lost, removed and missed-date changes all need a listed reason; "Other" must be explained. */
+export function validateReason(reason: unknown, note: unknown, list: readonly string[] = LOSS_REASONS): string | null {
+  const value = String(reason || '');
+  if (!list.includes(value)) return 'Choose a reason.';
+  if (value === 'Other' && String(note || '').trim().length < 3) return 'Explain the reason.';
+  if (String(note || '').length > MAX_REASON_NOTE) return 'The explanation is too long.';
+  return null;
+}
+
+/** An open projection whose expected date has gone by: the sale did not come in when promised. */
+export const isMissed = (row: { status: ProjectionStatus; date: string }, today: string) => row.status === 'open' && row.date < today;
+
+export interface ReportTotals { count: number; amount: number }
+export interface ReportGroup {
+  total: ReportTotals;
+  open: ReportTotals;
+  missed: ReportTotals;
+  won: ReportTotals;
+  lost: ReportTotals;
+  /** Won as a share of won + lost, in percent; null until one of them exists. */
+  winRate: number | null;
+  delayed: number;
+}
+export interface ReportRow {
+  employeeId: number;
+  employeeName: string | null;
+  amount: number | string;
+  date: string;
+  status: ProjectionStatus;
+  closeReason: string | null;
+  delayCount: number;
+}
+export interface ReportSummary extends ReportGroup {
+  reasons: Array<{ reason: string; count: number; amount: number }>;
+  counselors: Array<ReportGroup & { employeeId: number; name: string }>;
+}
+
+export const NO_REASON = 'Not recorded';
+
+function group(rows: ReportRow[], today: string): ReportGroup {
+  const sum = (list: ReportRow[]): ReportTotals => ({ count: list.length, amount: list.reduce((a, r) => a + Math.round(Number(r.amount) * 100), 0) / 100 });
+  // Removed entries were mistakes, so they are not part of what was projected.
+  const real = rows.filter((r) => r.status !== 'cancelled');
+  const won = real.filter((r) => r.status === 'won');
+  const lost = real.filter((r) => r.status === 'lost');
+  return {
+    total: sum(real),
+    open: sum(real.filter((r) => r.status === 'open')),
+    missed: sum(real.filter((r) => isMissed(r, today))),
+    won: sum(won),
+    lost: sum(lost),
+    winRate: won.length + lost.length ? Math.round((won.length / (won.length + lost.length)) * 100) : null,
+    delayed: real.filter((r) => Number(r.delayCount) > 0).length,
+  };
+}
+
+/** Totals, loss reasons and per-counselor figures for rows of ONE currency. */
+export function summarizeProjections(rows: ReportRow[], today: string): ReportSummary {
+  const reasons = new Map<string, { count: number; cents: number }>();
+  const people = new Map<number, ReportRow[]>();
+  for (const row of rows) {
+    people.set(row.employeeId, [...(people.get(row.employeeId) || []), row]);
+    if (row.status !== 'lost') continue;
+    const key = row.closeReason || NO_REASON;
+    const entry = reasons.get(key) || { count: 0, cents: 0 };
+    entry.count += 1;
+    entry.cents += Math.round(Number(row.amount) * 100);
+    reasons.set(key, entry);
+  }
+  return {
+    ...group(rows, today),
+    reasons: [...reasons].map(([reason, v]) => ({ reason, count: v.count, amount: v.cents / 100 })).sort((a, b) => b.count - a.count || b.amount - a.amount),
+    counselors: [...people].map(([employeeId, list]) => ({ employeeId, name: list[0].employeeName || 'Unassigned', ...group(list, today) }))
+      .sort((a, b) => b.total.amount - a.total.amount),
+  };
+}

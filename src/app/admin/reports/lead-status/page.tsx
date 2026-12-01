@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useState, useEffect } from 'react';
 import { useSortableData } from '@/components/ui/sortable-th';
@@ -224,14 +225,16 @@ function AllLeadsReport() {
               <h1 className="text-3xl font-bold text-gray-900">Lead Status Report</h1>
               <p className="text-gray-600 mt-2">Comprehensive analysis of leads from CrmcForumLeads table</p>
             </div>
-            <button
-              onClick={exportToExcel}
-              disabled={exporting}
-              className="flex items-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50"
-            >
-              <Download className="w-4 h-4 mr-2" />
-              {exporting ? 'Exporting...' : 'Export to Excel'}
-            </button>
+            <ExportOnly>
+              <button
+                onClick={exportToExcel}
+                disabled={exporting}
+                className="flex items-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-50"
+              >
+                <Download className="w-4 h-4 mr-2" />
+                {exporting ? 'Exporting...' : 'Export to Excel'}
+              </button>
+            </ExportOnly>
           </div>
         </div>
 

@@ -79,6 +79,23 @@ export function canViewCompanyWideWork(user: RoleCheckUser): boolean {
   return text.includes('team leader') || text.includes('area manager');
 }
 
+// Taking data out of the CRM (Excel / CSV / report downloads): CEO, Director of Sales, Accounts and HR only.
+// Counselors, Team Leaders, Operations and any role added later are refused unless listed here.
+export function canExportData(user: RoleCheckUser): boolean {
+  if (!user) return false;
+  if (isCeoOrDirectorOfSales(user)) return true;
+  const roles = [user.roleName, user.type].map((v) => String(v || '').trim().toLowerCase().replace(/_/g, ' '));
+  if (roles.some((r) => /team leader|operation|counsel|advisor/.test(r))) return false;
+  return roles.some((r) => ['accounts', 'accountant', 'finance', 'hr', 'human resources'].includes(r));
+}
+
+// The sales projection report: CEO, Director of Sales and Team Leader only.
+export function canViewProjectionReport(user: RoleCheckUser): boolean {
+  if (isCeoOrDirectorOfSales(user)) return true;
+  const text = `${String(user?.roleName || '')} ${String(user?.type || '')}`.toLowerCase().replace(/_/g, ' ');
+  return text.includes('team leader');
+}
+
 // Accounts/Finance/Accountant - mirrors the text matching used by
 // resolveModuleRoleKey's 'finance' bucket (modulePermissions.ts) so this
 // stays in sync with which roles actually hold finance.view/finance.manage.

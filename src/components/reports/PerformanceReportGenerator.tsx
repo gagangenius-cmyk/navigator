@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { localToday } from '@/lib/dubaiDate';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useState, useEffect } from 'react';
@@ -474,26 +475,28 @@ export default function PerformanceReportGenerator() {
           </button>
           
           {reportData && (
-            <div className="relative">
-              <button className="flex items-center px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">
-                <Download className="w-4 h-4 mr-2" />
-                Export Report
-              </button>
-              <div className="absolute top-full left-0 mt-2 w-48 bg-white border border-gray-200 rounded-lg shadow-lg z-10">
-                <button
-                  onClick={() => exportReport('csv')}
-                  className="block w-full text-left px-4 py-2 hover:bg-gray-50"
-                >
-                  Export as CSV
+            <ExportOnly>
+              <div className="relative">
+                <button className="flex items-center px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700">
+                  <Download className="w-4 h-4 mr-2" />
+                  Export Report
                 </button>
-                <button
-                  onClick={() => exportReport('json')}
-                  className="block w-full text-left px-4 py-2 hover:bg-gray-50"
-                >
-                  Export as JSON
-                </button>
+                <div className="absolute top-full left-0 mt-2 w-48 bg-white border border-gray-200 rounded-lg shadow-lg z-10">
+                  <button
+                    onClick={() => exportReport('csv')}
+                    className="block w-full text-left px-4 py-2 hover:bg-gray-50"
+                  >
+                    Export as CSV
+                  </button>
+                  <button
+                    onClick={() => exportReport('json')}
+                    className="block w-full text-left px-4 py-2 hover:bg-gray-50"
+                  >
+                    Export as JSON
+                  </button>
+                </div>
               </div>
-            </div>
+            </ExportOnly>
           )}
         </div>
       </div>

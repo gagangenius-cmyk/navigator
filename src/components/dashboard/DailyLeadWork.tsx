@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { useState } from 'react';
 import { keepPreviousData } from '@tanstack/react-query';
 import { useQuery } from '@tanstack/react-query';
@@ -105,18 +106,20 @@ export default function DailyLeadWork({ employeeId, detailed = false }: { employ
               className="rounded-md border border-slate-200 px-2 py-1.5 text-xs text-slate-700"
             />
           )}
-          <a
-            href={exportHref('xlsx')}
-            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
-          >
-            <Download className="h-3.5 w-3.5" /> Excel report
-          </a>
-          <a
-            href={exportHref('csv')}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Download className="h-3.5 w-3.5" /> CSV
-          </a>
+          <ExportOnly>
+            <a
+              href={exportHref('xlsx')}
+              className="inline-flex items-center gap-1.5 rounded-md border border-emerald-600 bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700"
+            >
+              <Download className="h-3.5 w-3.5" /> Excel report
+            </a>
+            <a
+              href={exportHref('csv')}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5" /> CSV
+            </a>
+          </ExportOnly>
           <button onClick={() => void load()} aria-label="Refresh daily work" className="rounded-md border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </button>

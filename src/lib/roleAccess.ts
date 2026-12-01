@@ -1,4 +1,4 @@
-import { isCeo, isCeoOrDirectorOfSales } from './roleChecks';
+import { canViewProjectionReport, isCeo, isCeoOrDirectorOfSales } from './roleChecks';
 import { resolveModuleRoleKey } from './modulePermissions';
 
 type AccessUser = {
@@ -44,6 +44,7 @@ export const canAccessAdminPath = (user: AccessUser | null | undefined, pathname
   if (!user) return false;
   // CEO only, even for accounts holding every permission.
   if (normalizePath(pathname) === '/admin/user-activity') return isCeo(user as never);
+  if (normalizePath(pathname) === '/admin/reports/sales-projections') return canViewProjectionReport(user as never);
   if (user.permissions?.includes('all')) return true;
 
   const path = normalizePath(pathname);

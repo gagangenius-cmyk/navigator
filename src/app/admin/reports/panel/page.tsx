@@ -23,6 +23,7 @@ const CATALOG: CatalogReport[] = [
   { id: 'lead-performance', name: 'Lead Performance', description: 'Leads handled and outcomes per counselor.', folder: 'Leads', href: '/admin/reports/lead-performance', icon: Award },
   { id: 'lead-funnel', name: 'Conversion Funnel', description: 'Lead to opportunity to contract conversion by stage.', folder: 'Leads', href: '/admin/reports/lead-conversion-funnel', icon: Target },
   { id: 'lead-aging', name: 'Lead Aging', description: 'How long leads have been sitting in each status.', folder: 'Leads', href: '/admin/reports/lead-aging', icon: Clock },
+  { id: 'sales-projections', name: 'Sales Projections', description: 'What was projected, won, missed and lost, with the reasons, by counselor.', folder: 'Sales', href: '/admin/reports/sales-projections', icon: TrendingUp },
   { id: 'sales-performance', name: 'Sales Performance', description: 'Revenue and contracts by counselor and period.', folder: 'Sales', href: '/admin/reports/sales-performance', icon: DollarSign },
   { id: 'finance', name: 'Finance Report', description: 'Payments, receipts and outstanding balances.', folder: 'Finance', href: '/admin/reports/finance', icon: DollarSign },
   { id: 'branch-performance', name: 'Branch Performance', description: 'Leads, contracts and revenue per branch.', folder: 'Branch', href: '/admin/reports/branch-performance', icon: Building2 },

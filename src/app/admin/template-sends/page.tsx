@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { useCallback, useEffect, useState } from 'react';
 import { Mail, Download, Loader2, XCircle, ArrowLeft, RefreshCw } from 'lucide-react';
 
@@ -109,7 +110,9 @@ export default function TemplateSendReportPage() {
           </div>
           <div className="flex items-center gap-2">
             {job && badge(job.status)}
-            <a href={`/api/template-sends/${openId}/items?format=csv${itemStatus ? `&status=${itemStatus}` : ''}`} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"><Download className="h-4 w-4" /> CSV</a>
+            <ExportOnly>
+              <a href={`/api/template-sends/${openId}/items?format=csv${itemStatus ? `&status=${itemStatus}` : ''}`} className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"><Download className="h-4 w-4" /> CSV</a>
+            </ExportOnly>
             {cancellable && (
               <button onClick={cancel} disabled={cancelling} className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"><XCircle className="h-4 w-4" /> Cancel send</button>
             )}

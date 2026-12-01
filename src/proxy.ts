@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { jwtVerify } from 'jose';
 import { getJwtSecret } from '@/lib/jwtSecret';
-import { checkSession, type SessionVerdict } from '@/lib/userActivity';
+import { checkSession, logEvent, requestMeta, type SessionVerdict } from '@/lib/userActivity';
+import { isExportRequest } from '@/lib/exportPolicy';
+import { canExportData } from '@/lib/roleChecks';
 
 // Runs on the Node.js runtime (the Next 16 default for proxy), in front of /admin pages and the API.
 //  - /admin: no valid staff session, no page. Every page and API route still checks for itself.
@@ -14,7 +16,7 @@ const encodedSecret = new TextEncoder().encode(getJwtSecret());
 // Signing in or out must work with a dead cookie still in the browser; the client portal has its own.
 const UNCHECKED = [/^\/api\/auth\/(login|logout|verify-mfa)$/, /^\/api\/mobile\/auth\//, /^\/api\/clientportal/, /^\/api\/client-portal/];
 
-type StaffToken = { id: number; sid?: string; iat?: number };
+type StaffToken = { id: number; sid?: string; iat?: number; roleName?: string; type?: string };
 
 async function staffToken(request: NextRequest): Promise<StaffToken | null> {
   // Same order as requireAuth(): cookie first, then Bearer.
@@ -63,7 +65,20 @@ export async function proxy(request: NextRequest) {
   }
 
   const verdict = await verdictFor(token);
-  if (verdict === 'ok') return NextResponse.next();
+  if (verdict === 'ok') {
+    if (isPage || !isExportRequest(request.method, pathname, request.nextUrl.searchParams)) return NextResponse.next();
+    const allowed = canExportData(token);
+    // The CEO sees every export, and every refused attempt, under User Activity. Logging never blocks the request.
+    await logEvent({
+      employeeId: Number(token.id),
+      event: allowed ? 'export' : 'export_blocked',
+      detail: `${pathname}${request.nextUrl.search}`,
+      ip: requestMeta(request.headers).ip,
+    }).catch((error) => console.error('Failed to record an export:', error instanceof Error ? error.message : error));
+    return allowed
+      ? NextResponse.next()
+      : NextResponse.json({ error: 'You do not have permission to export data' }, { status: 403 });
+  }
 
   const response = isPage
     ? NextResponse.redirect(new URL('/login', request.url))

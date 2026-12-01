@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useState, useEffect } from 'react';
 import { useSortableData, SortableTh } from '@/components/ui/sortable-th';
@@ -251,32 +252,34 @@ export default function CounselorActivityLogs() {
               <RefreshCw className="w-4 h-4 mr-2" />
               Refresh
             </button>
-            <div className="relative">
-              <button className="flex items-center px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">
-                <Download className="w-4 h-4 mr-2" />
-                Export
-              </button>
-              <div className="absolute top-full right-0 mt-2 w-48 bg-white border border-gray-200 rounded-lg shadow-lg z-10">
-                <button
-                  onClick={() => exportLogs('json')}
-                  className="block w-full text-left px-4 py-2 hover:bg-gray-50"
-                >
-                  Export as JSON
+            <ExportOnly>
+              <div className="relative">
+                <button className="flex items-center px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">
+                  <Download className="w-4 h-4 mr-2" />
+                  Export
                 </button>
-                <button
-                  onClick={() => exportLogs('csv')}
-                  className="block w-full text-left px-4 py-2 hover:bg-gray-50"
-                >
-                  Export as CSV
-                </button>
-                <button
-                  onClick={() => exportLogs('txt')}
-                  className="block w-full text-left px-4 py-2 hover:bg-gray-50"
-                >
-                  Export as TXT
-                </button>
+                <div className="absolute top-full right-0 mt-2 w-48 bg-white border border-gray-200 rounded-lg shadow-lg z-10">
+                  <button
+                    onClick={() => exportLogs('json')}
+                    className="block w-full text-left px-4 py-2 hover:bg-gray-50"
+                  >
+                    Export as JSON
+                  </button>
+                  <button
+                    onClick={() => exportLogs('csv')}
+                    className="block w-full text-left px-4 py-2 hover:bg-gray-50"
+                  >
+                    Export as CSV
+                  </button>
+                  <button
+                    onClick={() => exportLogs('txt')}
+                    className="block w-full text-left px-4 py-2 hover:bg-gray-50"
+                  >
+                    Export as TXT
+                  </button>
+                </div>
               </div>
-            </div>
+            </ExportOnly>
           </div>
         </div>
       </div>

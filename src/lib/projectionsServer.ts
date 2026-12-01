@@ -24,17 +24,47 @@ export const ensureProjectionTable = async () => {
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         closed_at DATETIME NULL,
         closed_by INT NULL,
+        close_reason VARCHAR(100) NULL,
+        close_note VARCHAR(500) NULL,
+        delay_count INT NOT NULL DEFAULT 0,
+        delay_reason VARCHAR(600) NULL,
         INDEX idx_lead_projection_lead (lead_id, status),
         INDEX idx_lead_projection_date (projected_date, status),
         INDEX idx_lead_projection_employee (employee_id)
       )
-    `).then(() => undefined).catch((error) => {
+    `).then(addReasonColumns).catch((error) => {
       tableReady = null;
       throw error;
     });
   }
   await tableReady;
 };
+
+// Why a projection was lost, removed or moved. Added to tables created before these existed
+// (same DDL as migrations/20261201_projection_reasons.sql).
+const REASON_COLUMNS: Array<[string, string]> = [
+  ['close_reason', 'VARCHAR(100) NULL'],
+  ['close_note', 'VARCHAR(500) NULL'],
+  ['delay_count', 'INT NOT NULL DEFAULT 0'],
+  ['delay_reason', 'VARCHAR(600) NULL'],
+];
+
+async function addReasonColumns() {
+  const existing = await sequelize.query<{ name: string }>(
+    `SELECT column_name AS name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'crm_lead_projections'`,
+    { type: QueryTypes.SELECT },
+  );
+  const have = new Set(existing.map((c) => String(c.name).toLowerCase()));
+  for (const [name, definition] of REASON_COLUMNS) {
+    if (have.has(name)) continue;
+    try {
+      await sequelize.query(`ALTER TABLE crm_lead_projections ADD COLUMN ${name} ${definition}`);
+    } catch (error) {
+      // Another server instance added it between the check and now.
+      if (!/duplicate column/i.test((error as Error).message)) throw error;
+    }
+  }
+}
 
 export interface ProjectionRow {
   id: number;
@@ -51,7 +81,7 @@ export interface ProjectionRow {
 
 // An open projection belongs to whoever holds the lead now (it follows a
 // transfer); once closed it stays with whoever had it then.
-const OWNER_SQL = `(CASE WHEN p.status = 'open' THEN COALESCE(NULLIF(l.assignTo, 0), p.employee_id) ELSE p.employee_id END)`;
+export const OWNER_SQL = `(CASE WHEN p.status = 'open' THEN COALESCE(NULLIF(l.assignTo, 0), p.employee_id) ELSE p.employee_id END)`;
 
 /** Projections the user may see. `where` adds conditions on aliases p (projection) and l (lead). */
 export async function findProjections(user: User, where: string, replacements: Record<string, unknown> = {}): Promise<ProjectionRow[]> {

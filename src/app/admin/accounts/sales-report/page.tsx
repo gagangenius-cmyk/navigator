@@ -1,5 +1,6 @@
 'use client';
 
+import ExportOnly from '@/components/shared/ExportOnly';
 import { localToday } from '@/lib/dubaiDate';
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSortableData } from '@/components/ui/sortable-th';
@@ -213,13 +214,15 @@ export default function SalesReportPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={handleDownloadExcel}
-            disabled={exporting || rows.length === 0}
-            className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {exporting ? 'Exporting…' : 'Download Excel'}
-          </button>
+          <ExportOnly>
+            <button
+              onClick={handleDownloadExcel}
+              disabled={exporting || rows.length === 0}
+              className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {exporting ? 'Exporting…' : 'Download Excel'}
+            </button>
+          </ExportOnly>
           {canManageRates && (
             <button
               onClick={() => setShowRatesPanel(true)}

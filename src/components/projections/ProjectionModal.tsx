@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { TrendingUp, X } from 'lucide-react';
 import { dubaiToday } from '@/lib/dubaiDate';
-import { projectionPeriods, validateProjection } from '@/lib/projections';
+import { LOSS_REASONS, REMOVE_REASONS, projectionPeriods, validateProjection, validateReason } from '@/lib/projections';
 
 interface Props {
   leadId: number;
@@ -23,6 +23,12 @@ export default function ProjectionModal({ leadId, leadName, onClose, onSaved }: 
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState('');
   const [note, setNote] = useState('');
+  // The saved expected date; once it has passed, any change must explain why the sale did not come in.
+  const [savedDate, setSavedDate] = useState('');
+  const [closing, setClosing] = useState<'lost' | 'cancelled' | null>(null);
+  const [reason, setReason] = useState('');
+  const [reasonNote, setReasonNote] = useState('');
+  const missed = savedDate !== '' && savedDate < periods.today;
 
   useEffect(() => {
     (async () => {
@@ -35,6 +41,7 @@ export default function ProjectionModal({ leadId, leadName, onClose, onSaved }: 
           setExists(true);
           setAmount(String(Number(json.projection.amount)));
           setDate(json.projection.date);
+          setSavedDate(json.projection.date);
           setNote(json.projection.note || '');
         }
       } catch (err) {
@@ -66,9 +73,22 @@ export default function ProjectionModal({ leadId, leadName, onClose, onSaved }: 
 
   const save = (event: React.FormEvent) => {
     event.preventDefault();
-    const problem = validateProjection(amount, date, periods.today);
+    if (closing) {
+      const invalid = validateReason(reason, reasonNote, closing === 'lost' ? LOSS_REASONS : REMOVE_REASONS);
+      if (invalid) { setError(invalid); return; }
+      send('PATCH', { status: closing, reason, reasonNote }, closing === 'lost' ? 'Marked as lost' : 'Projection removed');
+      return;
+    }
+    const problem = validateProjection(amount, date, periods.today) || (missed ? validateReason(reason, reasonNote) : null);
     if (problem) { setError(problem); return; }
-    send('PUT', { amount: Number(amount), date, note }, 'Sales projection saved');
+    send('PUT', { amount: Number(amount), date, note, ...(missed ? { delayReason: reason, delayNote: reasonNote } : {}) }, 'Sales projection saved');
+  };
+
+  const startClosing = (next: 'lost' | 'cancelled' | null) => {
+    setClosing(next);
+    setReason('');
+    setReasonNote('');
+    setError('');
   };
 
   const quick = [
@@ -80,6 +100,22 @@ export default function ProjectionModal({ leadId, leadName, onClose, onSaved }: 
   const chosen = quick.find((q) => q.value === date)?.label;
   const field = 'w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:ring-2 focus:ring-blue-500';
   const label = 'mb-1 block text-sm font-medium text-gray-700';
+
+  const reasonFields = (question: string, list: readonly string[]) => (
+    <div className="space-y-2">
+      <div>
+        <label className={label} htmlFor="pj-reason">{question} *</label>
+        <select id="pj-reason" value={reason} onChange={(e) => { setReason(e.target.value); setError(''); }} className={field}>
+          <option value="">Choose a reason</option>
+          {list.map((r) => <option key={r} value={r}>{r}</option>)}
+        </select>
+      </div>
+      <div>
+        <label className={label} htmlFor="pj-reason-note">What happened{reason === 'Other' ? ' *' : ' (optional)'}</label>
+        <textarea id="pj-reason-note" rows={2} maxLength={500} value={reasonNote} onChange={(e) => { setReasonNote(e.target.value); setError(''); }} className={field} />
+      </div>
+    </div>
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="projection-title">
@@ -96,6 +132,16 @@ export default function ProjectionModal({ leadId, leadName, onClose, onSaved }: 
           <p className="p-4 text-sm text-gray-500">Loading…</p>
         ) : (
           <div className="space-y-4 p-4">
+            {closing ? (
+              reasonFields(closing === 'lost' ? 'Why did the sale not come in?' : 'Why are you removing it?', closing === 'lost' ? LOSS_REASONS : REMOVE_REASONS)
+            ) : (
+            <>
+            {missed && (
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3">
+                <p className="text-sm font-medium text-amber-800">The expected date has passed. Say why before moving it, or mark it won or lost.</p>
+                {reasonFields('Why did it not come in?', LOSS_REASONS)}
+              </div>
+            )}
             <div>
               <label className={label} htmlFor="pj-amount">Expected sale amount ({currency}) *</label>
               <input id="pj-amount" type="number" min="0" step="0.01" autoFocus value={amount} onChange={(e) => { setAmount(e.target.value); setError(''); }} className={field} />
@@ -116,22 +162,27 @@ export default function ProjectionModal({ leadId, leadName, onClose, onSaved }: 
               <label className={label} htmlFor="pj-note">Note (optional)</label>
               <textarea id="pj-note" rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className={field} />
             </div>
+            </>
+            )}
             {error && <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
           </div>
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 p-4">
           <div className="flex gap-2">
-            {exists && (
+            {closing && (
+              <button type="button" disabled={saving} onClick={() => startClosing(null)} className="rounded-lg px-3 py-2 text-sm text-gray-600 hover:bg-gray-100">Back</button>
+            )}
+            {exists && !closing && (
               <>
                 <button type="button" disabled={saving} onClick={() => send('PATCH', { status: 'won' }, 'Marked as won')} className="rounded-lg border border-green-300 px-3 py-2 text-sm font-medium text-green-700 hover:bg-green-50">Sale won</button>
-                <button type="button" disabled={saving} onClick={() => send('PATCH', { status: 'lost' }, 'Marked as lost')} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50">Lost</button>
-                <button type="button" disabled={saving} onClick={() => send('PATCH', { status: 'cancelled' }, 'Projection removed')} className="rounded-lg px-2 py-2 text-sm text-gray-500 hover:bg-gray-100">Remove</button>
+                <button type="button" disabled={saving} onClick={() => startClosing('lost')} className="rounded-lg border border-red-200 px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-50">Lost</button>
+                <button type="button" disabled={saving} onClick={() => startClosing('cancelled')} className="rounded-lg px-2 py-2 text-sm text-gray-500 hover:bg-gray-100">Remove</button>
               </>
             )}
           </div>
           <button type="submit" disabled={saving || loading} className="ml-auto rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50">
-            {saving ? 'Saving…' : exists ? 'Update' : 'Add projection'}
+            {saving ? 'Saving…' : closing === 'lost' ? 'Save as lost' : closing === 'cancelled' ? 'Remove projection' : exists ? 'Update' : 'Add projection'}
           </button>
         </div>
       </form>

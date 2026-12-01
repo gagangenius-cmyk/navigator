@@ -10,6 +10,7 @@ import { ONLINE_WITHIN_SECONDS, suspicionFlags } from '@/lib/activityRules';
 import {
   endSession, ensureActivityTables, getSettings, isBlocked, logEvent, revokeAllSessions, saveSettings,
 } from '@/lib/userActivity';
+import { buildAttendance, buildSignInLog } from '@/lib/activityReport';
 
 // CEO view of who is using the CRM, with force sign-out and blocking.
 
@@ -17,6 +18,18 @@ const select = <T extends object>(sql: string, replacements: Record<string, unkn
   sequelize.query<T>(sql, { replacements, type: QueryTypes.SELECT });
 
 const utc = (column: string) => `DATE_FORMAT(${column}, '%Y-%m-%dT%H:%i:%sZ')`;
+
+const csvCell = (value: unknown) => {
+  const text = String(value ?? '');
+  const safe = /^[=+\-@]/.test(text) ? `'${text}` : text;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
+const uaeTime = (value: string | null) => (value ? new Date(value).toLocaleString('en-GB', { timeZone: 'Asia/Dubai' }) : '');
+
+const csvResponse = (name: string, header: string[], lines: unknown[][]) =>
+  new NextResponse(`\uFEFF${[header, ...lines].map((l) => l.map(csvCell).join(',')).join('\r\n')}\r\n`, {
+    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}.csv"`, 'Cache-Control': 'no-store' },
+  });
 
 const guard = (request: NextRequest) => {
   const auth = requireAuth(request);
@@ -35,6 +48,23 @@ export async function GET(request: NextRequest) {
     const from = dubaiToday(1 - days);
     const today = dubaiToday();
     const settings = await getSettings();
+    const view = searchParams.get('view');
+    const asCsv = searchParams.get('format') === 'csv';
+
+    if (view === 'attendance') {
+      const rows = await buildAttendance(days);
+      if (!asCsv) return NextResponse.json({ rows });
+      return csvResponse(`attendance_${from}_to_${today}`,
+        ['Date', 'Employee', 'Role', 'Signed in', 'Signed out', 'Sign-ins', 'First seen', 'Last seen', 'Active minutes', 'Outside hours minutes', 'Leads worked', 'Status changes', 'Remarks', 'Follow-ups'],
+        rows.map((r) => [r.date, r.name, r.role, uaeTime(r.signIn), uaeTime(r.signOut), r.signIns, uaeTime(r.firstSeen), uaeTime(r.lastSeen),
+          Math.round(r.activeSeconds / 60), Math.round(r.offHoursSeconds / 60), r.leads, r.statusChanges, r.remarks, r.followUps]));
+    }
+    if (view === 'log') {
+      const rows = await buildSignInLog(days);
+      if (!asCsv) return NextResponse.json({ rows });
+      return csvResponse(`sign-in-log_${from}_to_${today}`, ['When (UAE)', 'Employee', 'Role', 'Event', 'Detail', 'Network', 'Done by'],
+        rows.map((r) => [uaeTime(r.at), r.name, r.role, r.event, r.event === 'login' ? '' : r.detail, r.ip, r.actorName]));
+    }
 
     if (employeeId) {
       return NextResponse.json({
