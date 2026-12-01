@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useAuth } from '@/contexts/AuthContext';
+import SalesProjectionOverview from '@/components/dashboard/SalesProjectionOverview';
 
 interface DashboardStats {
   totalLeads: number;
@@ -211,6 +212,11 @@ export default function BranchManagerDashboard() {
           <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
           Refresh
         </button>
+      </div>
+
+      {/* Same section as the CEO dashboard; the API decides whose projections this user sees. */}
+      <div className="mb-6">
+        <SalesProjectionOverview />
       </div>
 
       {/* Stat tiles */}

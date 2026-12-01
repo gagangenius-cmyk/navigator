@@ -25,10 +25,11 @@ export const getUserRoleKey = (user?: AccessUser | null) => {
 export const getDefaultAdminPathForUser = (user?: AccessUser | null) => {
   const roleKey = getUserRoleKey(user);
 
-  if (['super_admin', 'director', 'founder'].includes(roleKey)) return '/admin';
+  // The Director of Sales gets the CEO's dashboard (team sales projections).
+  if (['super_admin', 'director', 'founder', 'director_of_sales'].includes(roleKey)) return '/admin';
   if (roleKey === 'sales') return '/admin/counselor/dashboard';
   if (roleKey === 'branch_manager') return '/admin/branch-manager/dashboard';
-  if (['receptionist', 'foe', 'director_of_sales', 'regional_manager'].includes(roleKey)) return '/admin/leads';
+  if (['receptionist', 'foe', 'regional_manager'].includes(roleKey)) return '/admin/leads';
   if (roleKey === 'operations') return '/admin/operations-management';
   if (roleKey === 'hr') return '/admin/hr/attendance-management';
   if (roleKey === 'pro') return '/admin/pro-works';
