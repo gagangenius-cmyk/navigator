@@ -1,6 +1,6 @@
 'use client';
 
-import { localToday, formatDubaiDateTime } from '@/lib/dubaiDate';
+import { localToday } from '@/lib/dubaiDate';
 import { SearchableSelect } from '@/components/ui/searchable-select';
 import { useSortableData, SortableTh } from '@/components/ui/sortable-th';
 import { useState, useEffect, useMemo, useRef } from 'react';
@@ -16,7 +16,7 @@ import {
   ClipboardCheck, Table2, Send, Sparkles, Flame, FilePlus2, UserRoundCog, TrendingUp
 } from 'lucide-react';
 import LeadKanbanSimple from './LeadKanbanSimple';
-import ConversationHistoryModal from '@/components/shared/ConversationHistoryModal';
+import LeadActivityPanel from '@/components/leads/LeadActivityPanel';
 import { Lead } from '@/types/lead';
 
 const SendTemplateDrawer = dynamic(() => import('@/components/leads/SendTemplateDrawer'), { ssr: false });
@@ -26,7 +26,6 @@ import WhatsAppIcon from '@/components/ui/WhatsAppIcon';
 import { priorityChoices } from '@/lib/leadPriorities';
 import { isBranchManagerOrCeo, isCeo, isFoe, isFoeOrBranchManagerOrCeo, isCounsellor, isCeoOrDirectorOfSales } from '@/lib/roleChecks';
 import { getLeadBranchDetails, printReceipt as printReceiptDocument } from '@/lib/receiptTemplate';
-import { activityLabel } from '@/lib/activityLabels';
 import ProjectionModal from '@/components/projections/ProjectionModal';
 
 interface LeadManagementProps {
@@ -86,54 +85,6 @@ interface LeadActionForm {
   status: string;
   programId: string;
   countryId: string;
-}
-
-interface LeadActivity {
-  appointments: Array<{
-    id: number;
-    date?: string | null;
-    appointtime?: string | null;
-    booked?: number | null;
-    done?: number | null;
-    not_done?: number | null;
-    screenshot?: string | null;
-    counselorName?: string | null;
-    branchName?: string | null;
-  }>;
-  followUps: Array<{
-    id: number;
-    reminder_date?: string | null;
-    message?: string | null;
-    status?: string | null;
-    priority?: string | null;
-    employeeName?: string | null;
-  }>;
-  remarks: Array<{
-    id: number;
-    date?: string | null;
-    created?: string | null;
-    remark?: string | null;
-    employeeName?: string | null;
-  }>;
-  activityLog: Array<{
-    id: number;
-    action?: string | null;
-    remark?: string | null;
-    previous_value?: string | null;
-    new_value?: string | null;
-    actorName?: string | null;
-    actor_role?: string | null;
-    created_at?: string | null;
-  }>;
-  summary: {
-    appointments: number;
-    fixedAppointments: number;
-    completedAppointments: number;
-    followUps: number;
-    pendingFollowUps: number;
-    remarks: number;
-    activityLog: number;
-  };
 }
 
 function getSelectableLeadId(lead: Pick<Lead, 'id'>): number | null {
@@ -282,10 +233,7 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
   const [crossBranchTargetBranch, setCrossBranchTargetBranch] = useState('');
   const [appointmentEmployees, setAppointmentEmployees] = useState<Array<{ id: number; name: string }>>([]);
   const [appointmentEmployeesLoading, setAppointmentEmployeesLoading] = useState(false);
-  const [leadActivity, setLeadActivity] = useState<LeadActivity | null>(null);
-  const [conversationHistoryLeadId, setConversationHistoryLeadId] = useState<number | null>(null);
-  const [leadActivityLoading, setLeadActivityLoading] = useState(false);
-  const [leadActivityError, setLeadActivityError] = useState('');
+  const [activityRefreshKey, setActivityRefreshKey] = useState(0);
 
   const [quickPayLead, setQuickPayLead] = useState<QuickPayLeadState | null>(null);
   const [whatsappTemplate, setWhatsappTemplate] = useState('');
@@ -997,30 +945,6 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
     setCurrentLead(lead);
     setShowViewModal(true);
     onLeadSelect?.(lead);
-    fetchLeadActivity(Number(lead.id));
-  };
-
-  const fetchLeadActivity = async (leadId: number) => {
-    if (!leadId) return;
-
-    setLeadActivityLoading(true);
-    setLeadActivityError('');
-    try {
-      const response = await fetch(`/api/leads/${leadId}/activity`);
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.error || 'Failed to load lead activity');
-      }
-
-      setLeadActivity(data);
-    } catch (error) {
-      console.error('Error loading lead activity:', error);
-      setLeadActivity(null);
-      setLeadActivityError(error instanceof Error ? error.message : 'Failed to load lead activity');
-    } finally {
-      setLeadActivityLoading(false);
-    }
   };
 
   const openLeadActionModal = (lead: Lead, actionType: LeadActionType) => {
@@ -1321,7 +1245,7 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
 
       closeLeadActionModal();
       await fetchLeads();
-      await fetchLeadActivity(leadId);
+      setActivityRefreshKey((n) => n + 1);
       window.toast.success(
         leadActionType === 'appointment'
           ? 'Appointment booked successfully'
@@ -1894,12 +1818,6 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
     return `${day} ${month} ${parsed.getFullYear()}`;
   };
 
-  const formatDateTime = (value?: string | null) => {
-    if (!value) return 'No date';
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString();
-  };
-
   // last_updated is a date-only string and last_updtd_time its HH:MM:SS companion;
   // both are stamped together on every lead edit, so show them as one moment.
   const formatLastUpdated = (lead: any) => {
@@ -1907,18 +1825,6 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
     const date = formatDate(lead.last_updated);
     const time = lead.last_updtd_time ? String(lead.last_updtd_time).slice(0, 5) : '';
     return time ? `${date}, ${time}` : date;
-  };
-
-  const formatTime = (value?: string | null) => {
-    if (!value) return 'No time';
-    return String(value).slice(0, 5);
-  };
-
-  const getAppointmentLabel = (appointment: LeadActivity['appointments'][number]) => {
-    if (Number(appointment.done || 0) === 1) return 'Completed';
-    if (Number(appointment.not_done || 0) === 1) return 'Not Done';
-    if (Number(appointment.booked || 0) === 1) return 'Fixed';
-    return 'Pending';
   };
 
   if (authLoading || (loading && leads.length === 0 && !debouncedSearchTerm)) {
@@ -3196,136 +3102,12 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
               </div>
             )}
 
-            <div className="mt-4 rounded-lg border border-gray-200 p-4">
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h4 className="font-semibold text-gray-900">Appointments, Follow-ups & Remarks</h4>
-                  <p className="text-xs text-gray-500">Loaded from appointment, follow-up, and lead remarks tables.</p>
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => setConversationHistoryLeadId(Number(currentLead.id))}
-                    className="px-3 py-1.5 text-sm border border-blue-300 text-blue-700 rounded-lg hover:bg-blue-50"
-                  >
-                    Conversation History
-                  </button>
-                  <button
-                    onClick={() => fetchLeadActivity(Number(currentLead.id))}
-                    className="px-3 py-1.5 text-sm border border-gray-300 rounded-lg hover:bg-gray-50"
-                  >
-                    Refresh
-                  </button>
-                </div>
-              </div>
-
-              {leadActivityLoading ? (
-                <div className="py-6 text-center text-sm text-gray-500">Loading lead activity...</div>
-              ) : leadActivityError ? (
-                <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{leadActivityError}</div>
-              ) : (
-                <>
-                  <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-6">
-                    <div className="rounded-lg bg-indigo-50 p-3">
-                      <div className="text-xs text-indigo-700">Fixed Appointments</div>
-                      <div className="text-lg font-semibold text-indigo-900">{leadActivity?.summary.fixedAppointments || 0}</div>
-                    </div>
-                    <div className="rounded-lg bg-green-50 p-3">
-                      <div className="text-xs text-green-700">Completed</div>
-                      <div className="text-lg font-semibold text-green-900">{leadActivity?.summary.completedAppointments || 0}</div>
-                    </div>
-                    <div className="rounded-lg bg-amber-50 p-3">
-                      <div className="text-xs text-amber-700">Follow-ups</div>
-                      <div className="text-lg font-semibold text-amber-900">{leadActivity?.summary.followUps || 0}</div>
-                    </div>
-                    <div className="rounded-lg bg-orange-50 p-3">
-                      <div className="text-xs text-orange-700">Pending Follow-ups</div>
-                      <div className="text-lg font-semibold text-orange-900">{leadActivity?.summary.pendingFollowUps || 0}</div>
-                    </div>
-                    <div className="rounded-lg bg-slate-50 p-3">
-                      <div className="text-xs text-slate-700">Remarks</div>
-                      <div className="text-lg font-semibold text-slate-900">{leadActivity?.summary.remarks || 0}</div>
-                    </div>
-                    <div className="rounded-lg bg-purple-50 p-3">
-                      <div className="text-xs text-purple-700">Activity Log</div>
-                      <div className="text-lg font-semibold text-purple-900">{leadActivity?.summary.activityLog || 0}</div>
-                    </div>
-                  </div>
-
-                  <div className="mb-4 rounded-lg border border-gray-200">
-                    <div className="border-b border-gray-200 px-3 py-2 text-sm font-semibold text-gray-900">Activity Log</div>
-                    <div className="max-h-64 overflow-y-auto">
-                      {(leadActivity?.activityLog || []).length === 0 ? (
-                        <div className="p-3 text-sm text-gray-500">No activity recorded yet.</div>
-                      ) : leadActivity?.activityLog.map((entry) => (
-                        <div key={entry.id} className="border-b border-gray-100 p-3 last:border-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-medium text-purple-700">{activityLabel(entry.action)}</span>
-                            <span className="text-xs text-gray-500">{formatDubaiDateTime(entry.created_at)}</span>
-                          </div>
-                          <div className="mt-2 text-xs text-gray-700">{entry.remark}</div>
-                          {entry.actorName && <div className="mt-1 text-xs text-gray-500">By {entry.actorName}{entry.actor_role ? ` (${entry.actor_role})` : ''}</div>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-                    <div className="rounded-lg border border-gray-200">
-                      <div className="border-b border-gray-200 px-3 py-2 text-sm font-semibold text-gray-900">Appointments</div>
-                      <div className="max-h-64 overflow-y-auto">
-                        {(leadActivity?.appointments || []).length === 0 ? (
-                          <div className="p-3 text-sm text-gray-500">No appointments found.</div>
-                        ) : leadActivity?.appointments.map((appointment) => (
-                          <div key={appointment.id} className="border-b border-gray-100 p-3 last:border-0">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="text-sm font-medium text-gray-900">{formatDate(appointment.date)} at {formatTime(appointment.appointtime)}</div>
-                              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700">{getAppointmentLabel(appointment)}</span>
-                            </div>
-                            <div className="mt-1 text-xs text-gray-500">{appointment.counselorName || 'No counselor'}{appointment.branchName ? ` · ${appointment.branchName}` : ''}</div>
-                            {appointment.screenshot && <div className="mt-2 text-xs text-gray-700">{appointment.screenshot}</div>}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg border border-gray-200">
-                      <div className="border-b border-gray-200 px-3 py-2 text-sm font-semibold text-gray-900">Follow-ups</div>
-                      <div className="max-h-64 overflow-y-auto">
-                        {(leadActivity?.followUps || []).length === 0 ? (
-                          <div className="p-3 text-sm text-gray-500">No follow-ups found.</div>
-                        ) : leadActivity?.followUps.map((followUp) => (
-                          <div key={followUp.id} className="border-b border-gray-100 p-3 last:border-0">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="text-sm font-medium text-gray-900">{formatDateTime(followUp.reminder_date)}</div>
-                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">{followUp.status || 'pending'}</span>
-                            </div>
-                            <div className="mt-1 text-xs text-gray-500">{followUp.employeeName || 'No employee'} · {followUp.priority || 'medium'}</div>
-                            <div className="mt-2 text-xs text-gray-700">{followUp.message || 'No message'}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg border border-gray-200">
-                      <div className="border-b border-gray-200 px-3 py-2 text-sm font-semibold text-gray-900">Remarks</div>
-                      <div className="max-h-64 overflow-y-auto">
-                        {(leadActivity?.remarks || []).length === 0 ? (
-                          <div className="p-3 text-sm text-gray-500">No remarks found.</div>
-                        ) : leadActivity?.remarks.map((remark) => (
-                          <div key={remark.id} className="border-b border-gray-100 p-3 last:border-0">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="text-sm font-medium text-gray-900">{formatDate(remark.date)} {formatTime(remark.created)}</div>
-                              <span className="text-xs text-gray-500">{remark.employeeName || 'Unknown'}</span>
-                            </div>
-                            <div className="mt-2 whitespace-pre-wrap text-xs text-gray-700">{remark.remark || 'No remark'}</div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
+            <LeadActivityPanel
+              key={currentLead.id}
+              leadId={Number(currentLead.id)}
+              leadName={`${currentLead.fname} ${currentLead.lname}`}
+              refreshKey={activityRefreshKey}
+            />
 
             <div className="mt-6 flex justify-end gap-3">
               <button
@@ -4180,14 +3962,6 @@ export default function LeadManagement({ onLeadSelect, onConvertToOpportunity, s
           leadName={projectionLead.name}
           onClose={() => setProjectionLead(null)}
           onSaved={() => { setProjectionLead(null); loadProjections(); }}
-        />
-      )}
-
-      {conversationHistoryLeadId && (
-        <ConversationHistoryModal
-          leadId={conversationHistoryLeadId}
-          clientName={currentLead ? `${currentLead.fname} ${currentLead.lname}` : undefined}
-          onClose={() => setConversationHistoryLeadId(null)}
         />
       )}
 

@@ -15,6 +15,7 @@ import { useDebounce } from '@/hooks/useDebounce';
 import { useAuth } from '@/contexts/AuthContext';
 import { canViewCompanyWideWork } from '@/lib/roleChecks';
 import { dubaiNow, formatDubaiDate, formatDubaiDateTime } from '@/lib/dubaiDate';
+import { LeadActivityModal } from '@/components/leads/LeadActivityPanel';
 import RescheduleFollowUpModal, { type RescheduleTarget } from '@/components/followups/RescheduleFollowUpModal';
 
 interface FollowUp {
@@ -85,7 +86,7 @@ export default function FollowUpsPage() {
   const [actionLoading, setActionLoading] = useState<number | null>(null);
   const [popup, setPopup] = useState<{ mode: 'reschedule' | 'complete'; followUp: RescheduleTarget } | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
-  const [viewId, setViewId] = useState<number | null>(null);
+  const [viewing, setViewing] = useState<FollowUp | null>(null);
   const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, pages: 0 });
   const debouncedSearchTerm = useDebounce(searchTerm, 350);
 
@@ -452,30 +453,10 @@ export default function FollowUpsPage() {
                     </>
                   }
                   actions={[
-                    { key: 'view', icon: Eye, label: viewId === fu.id ? 'Hide details' : 'View details and remarks', onClick: () => setViewId(viewId === fu.id ? null : fu.id), colorClass: 'bg-gray-100 text-gray-700 hover:bg-gray-200' },
+                    { key: 'view', icon: Eye, label: 'View activity log', onClick: () => setViewing(fu), colorClass: 'bg-gray-100 text-gray-700 hover:bg-gray-200' },
                     { key: 'viewLead', icon: ExternalLink, label: 'View lead', onClick: () => router.push(`/admin/leads/${fu.lead_id}/edit`), colorClass: 'bg-blue-50 text-blue-700 hover:bg-blue-100', hidden: !fu.lead_id },
                   ]}
                 />
-                {viewId === fu.id && (
-                  <div className="-mt-1 rounded-b-lg border border-t-0 border-gray-200 bg-gray-50 p-4">
-                    <div className="grid sm:grid-cols-2 gap-3 text-sm">
-                      <div>
-                        <div className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">Follow-up message</div>
-                        <div className="text-gray-800 whitespace-pre-wrap">{fu.message || '—'}</div>
-                      </div>
-                      <div>
-                        <div className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">Remarks</div>
-                        <div className="text-gray-800 whitespace-pre-wrap">{fu.completion_notes || 'No remarks added yet.'}</div>
-                      </div>
-                      {fu.completed_at && (
-                        <div>
-                          <div className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">Actioned on</div>
-                          <div className="text-gray-800">{formatDubaiDateTime(fu.completed_at)}</div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
               </div>
             );
           })}
@@ -503,6 +484,31 @@ export default function FollowUpsPage() {
           </div>
         </div>
       </div>
+
+      {viewing && (
+        <LeadActivityModal
+          leadId={Number(viewing.lead_id) || 0}
+          leadName={`${viewing.fname || ''} ${viewing.lname || ''}`.trim() || 'Unnamed lead'}
+          onClose={() => setViewing(null)}
+        >
+          <div className="grid gap-3 rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm sm:grid-cols-2">
+            <div>
+              <div className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Follow-up message</div>
+              <div className="whitespace-pre-wrap text-gray-800">{viewing.message || '—'}</div>
+            </div>
+            <div>
+              <div className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Remarks</div>
+              <div className="whitespace-pre-wrap text-gray-800">{viewing.completion_notes || 'No remarks added yet.'}</div>
+            </div>
+            {viewing.completed_at && (
+              <div>
+                <div className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Actioned on</div>
+                <div className="text-gray-800">{formatDubaiDateTime(viewing.completed_at)}</div>
+              </div>
+            )}
+          </div>
+        </LeadActivityModal>
+      )}
 
       {popup && (
         <RescheduleFollowUpModal

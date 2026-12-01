@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/badge'
 import { useDebounce } from '@/hooks/useDebounce'
 import { useAuth } from '@/contexts/AuthContext'
 import { canViewCompanyWideWork } from '@/lib/roleChecks'
+import { LeadActivityModal } from '@/components/leads/LeadActivityPanel'
 import {
   Calendar,
   Clock,
@@ -60,7 +61,7 @@ export default function AppointmentListPage() {
   const [counselorFilter, setCounselorFilter] = useState('')
   const [counselorOptions, setCounselorOptions] = useState<Array<{ id: number; name: string }>>([])
   const [expandedId, setExpandedId] = useState<number | null>(null)
-  const [editingRemark, setEditingRemark] = useState(false)
+  const [viewing, setViewing] = useState<Appointment | null>(null)
   const [remarkDraft, setRemarkDraft] = useState('')
   const [savingRemark, setSavingRemark] = useState(false)
   const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, pages: 0 })
@@ -131,20 +132,8 @@ export default function AppointmentListPage() {
     }
   }
 
-  const toggleView = (appointment: Appointment) => {
-    if (expandedId === appointment.id) {
-      setExpandedId(null)
-      setEditingRemark(false)
-      return
-    }
-    setExpandedId(appointment.id)
-    setEditingRemark(false)
-    setRemarkDraft(appointment.remarks || '')
-  }
-
   const startEditRemark = (appointment: Appointment) => {
     setExpandedId(appointment.id)
-    setEditingRemark(true)
     setRemarkDraft(appointment.remarks || '')
   }
 
@@ -157,7 +146,7 @@ export default function AppointmentListPage() {
         body: JSON.stringify({ remarks: remarkDraft }),
       })
       if (!res.ok) throw new Error('Failed to save remark')
-      setEditingRemark(false)
+      setExpandedId(null)
       await fetchAppointments()
     } catch (error) {
       console.error('Error saving appointment remark:', error)
@@ -389,7 +378,7 @@ export default function AppointmentListPage() {
                       { label: 'Location', value: appointment.branch || '—', sub: appointment.region || undefined },
                     ]}
                     actions={[
-                      { key: 'view', icon: Eye, label: 'View details and remarks', onClick: () => toggleView(appointment), colorClass: 'bg-blue-50 text-blue-700 hover:bg-blue-100' },
+                      { key: 'view', icon: Eye, label: 'View activity log', onClick: () => setViewing(appointment), colorClass: 'bg-blue-50 text-blue-700 hover:bg-blue-100' },
                       { key: 'remark', icon: MessageSquare, label: 'Add / edit remark', onClick: () => startEditRemark(appointment), colorClass: 'bg-amber-50 text-amber-700 hover:bg-amber-100' },
                       { key: 'edit', icon: Edit, label: 'Edit', colorClass: 'bg-gray-100 text-gray-700 hover:bg-gray-200' },
                       { key: 'delete', icon: Trash2, label: 'Delete', colorClass: 'bg-red-50 text-red-700 hover:bg-red-100' },
@@ -398,37 +387,23 @@ export default function AppointmentListPage() {
                   {expandedId === appointment.id && (
                     <div className="-mt-1 rounded-b-lg border border-t-0 border-gray-200 bg-gray-50 p-4">
                       <div className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-1">Remarks</div>
-                      {editingRemark ? (
-                        <div className="space-y-2 max-w-lg">
-                          <textarea
-                            value={remarkDraft}
-                            onChange={(e) => setRemarkDraft(e.target.value)}
-                            placeholder="Add a remark for this appointment..."
-                            rows={3}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
-                          />
-                          <div className="flex gap-2">
-                            <Button size="sm" disabled={savingRemark} onClick={() => saveRemark(appointment.id)}>
-                              {savingRemark ? 'Saving...' : 'Save'}
-                            </Button>
-                            <Button size="sm" variant="outline" onClick={() => setEditingRemark(false)}>
-                              Cancel
-                            </Button>
-                          </div>
+                      <div className="space-y-2 max-w-lg">
+                        <textarea
+                          value={remarkDraft}
+                          onChange={(e) => setRemarkDraft(e.target.value)}
+                          placeholder="Add a remark for this appointment..."
+                          rows={3}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
+                        />
+                        <div className="flex gap-2">
+                          <Button size="sm" disabled={savingRemark} onClick={() => saveRemark(appointment.id)}>
+                            {savingRemark ? 'Saving...' : 'Save'}
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setExpandedId(null)}>
+                            Cancel
+                          </Button>
                         </div>
-                      ) : (
-                        <div className="flex items-start justify-between gap-3">
-                          <div className="text-sm text-gray-800 whitespace-pre-wrap">
-                            {appointment.remarks || 'No remarks added yet.'}
-                          </div>
-                          <button
-                            onClick={() => startEditRemark(appointment)}
-                            className="text-xs text-blue-600 hover:underline whitespace-nowrap"
-                          >
-                            {appointment.remarks ? 'Edit' : 'Add remark'}
-                          </button>
-                        </div>
-                      )}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -461,6 +436,15 @@ export default function AppointmentListPage() {
           </CardContent>
         </Card>
       </div>
+
+      {viewing && (
+        <LeadActivityModal leadId={viewing.leadId} leadName={viewing.leadName} onClose={() => setViewing(null)}>
+          <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
+            <div className="mb-1 text-xs font-medium uppercase tracking-wide text-gray-500">Remarks on this appointment</div>
+            <div className="whitespace-pre-wrap text-sm text-gray-800">{viewing.remarks || 'No remarks added yet.'}</div>
+          </div>
+        </LeadActivityModal>
+      )}
     </>
   )
 }
